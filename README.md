@@ -408,5 +408,3 @@ No license has been chosen for this project yet, so all rights are reserved by t
 **Simran Kalkeri**
 - GitHub: [@simran-kalkeri](https://github.com/simran-kalkeri)
 - LinkedIn: [simran-kalkeri](https://www.linkedin.com/in/simran-kalkeri/)
-
-This project was built with a collaborator; see all [contributors](https://github.com/simran-kalkeri/web-vla-agent/graphs/contributors).
