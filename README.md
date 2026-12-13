@@ -1,555 +1,412 @@
 # Web VLA Agent
 
-**End-to-End Vision-Language-Action Agent for Autonomous Web Navigation**
+**A vision-language-action (VLA) agent that navigates real websites from a natural-language instruction.**
 
-A multimodal agent that sees, understands, and acts on real web pages — trained end-to-end on human demonstrations using Qwen2-VL as its backbone.
+Web VLA Agent looks at a live web page (screenshot + DOM), reads a task such as *"Search for Python tutorials"*, picks the right element from a numbered list of candidates, and emits one JSON action (`CLICK`, `TYPE`, `SELECT`, `SCROLL`, `STOP`). It then executes that action in a Playwright-controlled browser and repeats until the task is done.
 
-| | |
-|---|---|
-| **Model** | Qwen2-VL-2B-Instruct (QLoRA fine-tuned) |
-| **Dataset** | Multimodal-Mind2Web (137 websites, 31 domains) |
-| **Actions** | CLICK · TYPE · SELECT · SCROLL · DONE |
-| **Python** | 3.10+ |
-| **License** | MIT |
+The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen2-VL-2B-Instruct with LoRA/QLoRA) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (Groq-hosted Llama 4 Scout) so the agent can run without a local GPU.
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
+![Hugging Face Transformers](https://img.shields.io/badge/Transformers-Qwen2--VL-FFD21E?logo=huggingface&logoColor=black)
+![PEFT](https://img.shields.io/badge/PEFT-LoRA%20%2F%20QLoRA-blueviolet)
+![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)
+![Version](https://img.shields.io/badge/version-2.0.0-blue)
 
 ---
 
 ## Table of Contents
 
-1. [What It Does](#what-it-does)
-2. [Architecture Overview](#architecture-overview)
-3. [Project Structure](#project-structure)
-4. [Component Details](#component-details)
-5. [Installation](#installation)
-6. [Usage](#usage)
-7. [Configuration](#configuration)
-8. [Training Guide](#training-guide)
-9. [Evaluation](#evaluation)
-10. [Action Space](#action-space)
-11. [Research Highlights](#research-highlights)
+- [Features](#features)
+- [Demo / Screenshots](#demo--screenshots)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+- [Installation & Setup](#installation--setup)
+- [Usage](#usage)
+- [API Documentation](#api-documentation)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Contributing](#contributing)
+- [Roadmap / Future Improvements](#roadmap--future-improvements)
+- [License](#license)
+- [Contact / Author](#contact--author)
 
 ---
 
-## What It Does
+## Features
 
-Given a natural language instruction like *"Book a one-way flight from NYC to LA for next Friday"*, the agent:
-
-1. **Observes** the webpage — captures a screenshot and extracts the DOM tree
-2. **Reasons** about which element to interact with — using a multimodal transformer
-3. **Acts** — clicks, types, selects, or scrolls on the page
-4. **Repeats** — loops until the task is complete or max steps are reached
-
----
-
-## Architecture Overview
-
-The system follows a **perceive → reason → act** loop:
+### Perceive, reason, act loop
+1. **Observe**: Playwright captures a screenshot and extracts interactable DOM elements (buttons, inputs, links, ARIA roles such as `textbox`, `combobox`, `menuitem`).
+2. **Rank and present candidates**: elements are scored against the task, shuffled to match the training distribution, and shown to the model as a numbered list (up to 64 candidates) with normalised bounding-box coordinates.
+3. **Generate**: the model returns exactly one JSON action, for example `{"action": "TYPE", "candidate": 0, "value": "Brooklyn"}`.
+4. **Validate and execute**: the action decoder parses and validates the JSON against the candidate list, then the browser environment performs it.
+5. **Repeat** until the model emits `STOP`/`DONE`, a failure is detected, or `max_steps` (default 30) is reached.
 
 ```mermaid
 flowchart LR
-    A[Web Page] -->|screenshot + DOM| B[Observation]
-    B --> C[Qwen2-VL + QLoRA]
-    C --> D{Confident?}
-    D -->|yes| E[Action Decoder]
-    D -->|no, regenerate| C
-    E --> F[Execute in Browser]
-    F --> A
+    A[Web page] -->|screenshot + DOM| B[Candidate extraction]
+    B --> C[Prompt builder]
+    C --> D[Qwen2-VL + LoRA<br/>or Groq backend]
+    D --> E{Valid / confident?}
+    E -->|no: regenerate or auto-scroll| D
+    E -->|yes| F[Action decoder]
+    F --> G[Execute in Playwright]
+    G --> A
 ```
 
-### How the Model Works
+### Model and training
+- **Backbone**: `Qwen/Qwen2-VL-2B-Instruct`, fine-tuned with LoRA; 4-bit NF4 QLoRA via bitsandbytes is on by default (`r=16`, `alpha=32`, `dropout=0.05`, targets `q/k/v/o_proj` and `gate/up/down_proj`).
+- **Multi-stage imitation learning** on Multimodal-Mind2Web:
+  - *Stage 1*: single-step imitation (state to next action).
+  - *Stage 2*: multi-step trajectories with ground-truth action history (teacher forcing), resumed from a Stage 1 checkpoint.
+  - *Stage 3*: RL fine-tuning is reserved in the config/CLI but not implemented.
+- AdamW with a cosine learning-rate schedule and linear warmup, BF16, gradient clipping, gradient accumulation, and scroll-action augmentation.
+- Vision token budget control (`image_min_pixels` / `image_max_pixels`) so 64 candidates plus the screenshot fit in a 2,048-token context.
 
-The core is a **Qwen2-VL-2B** multimodal transformer, fine-tuned with 4-bit QLoRA:
+### Inference backends
+- **`local`**: Qwen2-VL on your machine (CPU or CUDA), optionally with a trained LoRA checkpoint.
+- **`groq`**: drop-in cloud backend using the Groq API (default model `meta-llama/llama-4-scout-17b-16e-instruct`); screenshots are sent as base64 images. No local GPU required.
 
-```
-Inputs:
-  ┌─────────────────┐   ┌──────────────────────────────┐
-  │  Screenshot      │   │  Structured DOM + Task +      │
-  │  (Vision Encoder)│   │  Action History (Tokenizer)   │
-  └────────┬────────┘   └──────────────┬───────────────┘
-           │                           │
-           └───────────┬───────────────┘
-                       ▼
-           ┌───────────────────────┐
-           │  Cross-Attention       │
-           │  Transformer (QLoRA)   │
-           │                        │
-           │  All tokens attend to  │
-           │  all other tokens      │
-           └───────────┬───────────┘
-                       ▼
-           ┌───────────────────────┐
-           │  Autoregressive JSON   │
-           │  Action Generation     │
-           └───────────────────────┘
+### Robustness and safety
+- **Token-level uncertainty**: average log-probability threshold (`-2.0`) and beam disagreement trigger up to 2 regenerations (local backend; Groq does not expose log-probs).
+- **Failure detector**: stale page state, error pages (404/500/"not found"), repeating action loops, and step timeouts.
+- **Auto-scroll fallback** when no valid action is produced, and **duplicate-action detection** that ends a task when the same action repeats.
+- **CAPTCHA handling**: when a bot-check page is detected (non-headless mode), the agent pauses and waits for a human to solve it.
+- **Mock browser mode** to exercise the whole pipeline without launching a browser.
 
-Output:
-  {"action": "CLICK", "element_id": 32}
-```
+### Optional modules
+- `models/candidate_ranker.py`: semantic candidate ranking with `sentence-transformers/all-MiniLM-L6-v2` (falls back to word overlap).
+- `models/task_planner.py`: decomposes a task into 2 to 6 subgoals.
+- `data/augmentation.py`: DOM perturbation, visual augmentation and text masking for domain robustness.
 
-### QLoRA Setup
+### Evaluation
+`evaluation/evaluate.py` scores the model on Mind2Web splits (`test_task`, `test_website`, `test_domain`, or `train`) and writes `evaluation_results.json` with:
 
-| Parameter | Value |
-|-----------|-------|
-| Quantization | 4-bit NF4 |
-| LoRA rank (r) | 16 |
-| LoRA alpha | 32 |
-| LoRA dropout | 0.05 |
-| Target modules | q/k/v/o_proj, gate/up/down_proj |
+| Metric | Description |
+|---|---|
+| Parse success rate | Fraction of outputs that are valid JSON actions |
+| Element (candidate) accuracy | Correct target element, matched by element identity |
+| Action accuracy | Correct action type |
+| Value accuracy | Correct typed/selected value |
+| Full match | Action + element + value all correct |
+| Per-action P / R / F1 | Precision, recall and F1 per action type |
+| Latency and failure breakdown | Mean inference time and error-type distribution |
+
+The original project documentation set these **targets** (goals, not measured results): element accuracy 35 to 45%, Recall@5 at least 60%, action accuracy at least 70%, macro F1 at least 0.6. No evaluation results are committed to the repository yet.
+
+### Design notes
+`web_vla_agent/report/architecture_report.tex` is a LaTeX audit report documenting 19 defects and improvements that were resolved in the candidate-based architecture, including train/inference candidate-distribution alignment, trajectory grouping for Stage 2, identity-based evaluation, the cosine LR scheduler, a 64-candidate window and bounding-box grounding.
+
+---
+
+## Demo / Screenshots
+
+Step-by-step screenshots from multi-task runs are saved by the agent and a few are committed in [`web_vla_agent/inference_output/`](web_vla_agent/inference_output/).
+
+| Task: search DuckDuckGo for "Python tutorials" (step 1, `TYPE`) | Task: search Wikipedia for "Machine Learning" (step 1, `TYPE`) |
+|---|---|
+| ![DuckDuckGo TYPE step](web_vla_agent/inference_output/task_01/step_01_TYPE_c10.png) | ![Wikipedia TYPE step](web_vla_agent/inference_output/task_02/step_01_TYPE_c47.png) |
+
+File names follow `step_<n>_<ACTION>_c<candidate>.png`.
+
+> A demo video or GIF can be added here.
+
+---
+
+## Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| **Frontend** | None (command-line tool) |
+| **Backend** | Python 3.10+, asyncio, Playwright (Chromium), BeautifulSoup4 + lxml |
+| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, `qwen-vl-utils`, Hugging Face Datasets; Qwen2-VL-2B-Instruct; optional Groq API (Llama 4 Scout) and sentence-transformers |
+| **Database** | None |
+| **Tools & DevOps** | YAML config + dataclasses, structured JSON-lines logging, optional Weights & Biases, pytest, ruff, setuptools (`pyproject.toml`) |
 
 ---
 
 ## Project Structure
 
 ```
-web_vla_agent/
-│
-├── main.py                       # CLI entry point
-├── pyproject.toml                # Package config & dependencies
-├── configs/
-│   └── default.yaml              # All hyperparameters
-│
-├── models/                       # MODEL LAYER
-│   ├── vla_model.py              #   Qwen2-VL backbone + QLoRA
-│   ├── action_decoder.py         #   JSON action parsing & validation
-│   ├── prompt_builder.py         #   Multimodal prompt construction
-│   └── uncertainty.py            #   Token-level confidence estimation
-│
-├── data/                         # DATA PIPELINE
-│   ├── mind2web_loader.py        #   HuggingFace dataset loading
-│   ├── preprocessing.py          #   DOM parsing & screenshot processing
-│   ├── augmentation.py           #   Domain perturbation & augmentation
-│   └── precompute_embeddings.py  #   Offline embedding cache
-│
-├── environment/                  # BROWSER INTERFACE
-│   ├── playwright_env.py         #   Gym-like Playwright environment
-│   └── dom_serializer.py         #   Structured DOM tokenization
-│
-├── training/                     # TRAINING
-│   └── train_supervised.py       #   Multi-stage imitation learning
-│
-├── evaluation/                   # EVALUATION
-│   └── evaluate.py               #   Metrics & reporting
-│
-├── inference/                    # INFERENCE
-│   └── run_agent.py              #   End-to-end agent loop
-│
-├── memory/                       # SAFETY
-│   └── failure_detector.py       #   Loop/stale/error detection
-│
-├── utils/                        # UTILITIES
-│   ├── config.py                 #   Dataclass config system
-│   └── logging.py                #   Structured JSON logging
-│
-└── tests/
-    └── test_smoke.py             #   Smoke tests
+web-vla-agent/
+├── README.md
+├── requirements.txt               # Pinned core ML dependencies
+└── web_vla_agent/                 # Project root (run commands from here)
+    ├── main.py                    # Prints the available commands
+    ├── pyproject.toml             # Package metadata, dependencies, console scripts
+    ├── configs/
+    │   └── default.yaml           # Model, training, data, browser, uncertainty, Groq settings
+    ├── data/
+    │   ├── mind2web_loader.py     # Multimodal-Mind2Web loading, candidate + trajectory building
+    │   ├── preprocessing.py       # HTML/DOM parsing, screenshot processing
+    │   └── augmentation.py        # DOM / visual / text augmentation
+    ├── environment/
+    │   ├── playwright_env.py      # Gym-like Playwright browser env (+ mock mode)
+    │   └── dom_serializer.py      # Structured DOM serialization with bounding boxes
+    ├── models/
+    │   ├── vla_model.py           # Qwen2-VL wrapper: QLoRA/LoRA, generation, loss
+    │   ├── groq_model.py          # Groq cloud backend with the same interface
+    │   ├── prompt_builder.py      # Candidate-based multimodal prompts
+    │   ├── action_decoder.py      # Robust JSON parsing + validation
+    │   ├── uncertainty.py         # Log-prob and beam-disagreement confidence
+    │   ├── candidate_ranker.py    # Optional semantic candidate ranking
+    │   └── task_planner.py        # Optional subgoal planner
+    ├── training/
+    │   └── train_supervised.py    # Stage 1 / Stage 2 imitation learning
+    ├── evaluation/
+    │   └── evaluate.py            # Offline metrics on Mind2Web splits
+    ├── inference/
+    │   ├── run_agent.py           # Run the agent on one URL + task
+    │   └── run_tasks.py           # Run a JSON list of tasks sequentially
+    ├── memory/
+    │   └── failure_detector.py    # Loop / stale-state / error-page detection
+    ├── utils/
+    │   ├── config.py              # Dataclass config + YAML overlay (VLA_CONFIG)
+    │   └── logging.py             # Console + JSONL logging, timers
+    ├── scripts/
+    │   └── diagnose_data.py       # Dataset inspection helper
+    ├── tests/
+    │   ├── test_smoke.py          # CPU-only smoke tests (no model download)
+    │   └── test_lora_targets.py   # LoRA target-module discovery tests
+    ├── report/
+    │   └── architecture_report.tex  # Architecture and defect-audit report
+    ├── inference_output/          # Example step screenshots from agent runs
+    └── README.md                  # Earlier, more detailed module-level notes
 ```
 
 ---
 
-## Component Details
+## Installation & Setup
 
-### 1. Model Layer — `models/`
-
-#### VLAModel (`vla_model.py`)
-
-The multimodal backbone. Wraps Qwen2-VL with quantization and LoRA adapters.
-
-**Key methods:**
-
-- `load()` — Load base model with 4-bit quantization
-- `apply_lora()` — Attach LoRA adapters to language + vision layers
-- `generate(messages, image)` — Generate an action with optional log-prob extraction
-- `generate_with_beams(messages, image, num_beams)` — Multi-beam generation for uncertainty
-- `compute_loss(input_ids, labels, pixel_values)` — Cross-entropy loss for training
-- `save_lora(path)` / `load_lora(path)` — Save and load LoRA weights
-
-#### ActionDecoder (`action_decoder.py`)
-
-Robust JSON parser for model outputs. Handles:
-
-- Clean JSON
-- JSON wrapped in markdown code fences
-- JSON embedded in explanatory text
-- Validation against valid DOM node IDs
-- Normalization to canonical action format
-
-#### PromptBuilder (`prompt_builder.py`)
-
-Constructs the multimodal input prompt:
-
-```
-[SYSTEM]  → Agent role & available actions
-[IMAGE]   → Screenshot (via vision processor)
-[TASK]    → User's natural language instruction
-[CONTEXT] → Current URL, page title
-[HISTORY] → Previous actions taken
-[DOM]     → Serialized DOM tokens (up to 12K chars)
-[ACTION]  → "Generate the next action as JSON:"
-```
-
-#### TokenUncertainty (`uncertainty.py`)
-
-Two confidence signals:
-
-1. **Token Log Probability** — Average log-prob of generated tokens. Below threshold (-2.0) → regenerate.
-2. **Beam Disagreement** — Check if beams agree on action type + element. Below 50% agreement → uncertain.
-
-Threshold is calibrated on a validation set using percentile-based tuning.
-
----
-
-### 2. Data Pipeline — `data/`
-
-#### Mind2WebLoader (`mind2web_loader.py`)
-
-Loads the [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web) dataset from HuggingFace.
-
-Each sample contains:
-
-- **Task** — Natural language instruction (e.g., "Find flights from NYC to LA")
-- **Website / Domain** — Source website and category
-- **Raw HTML** — Full page source
-- **Serialized DOM** — Structured token representation
-- **Screenshot** — Page screenshot as PIL Image
-- **Action** — Ground-truth action JSON
-- **Action History** — Previous steps in the trajectory
-
-Supports both **single-step samples** and **full trajectories** (multi-step).
-
-#### Preprocessing (`preprocessing.py`)
-
-- `DOMProcessor` — Parses HTML into structured `DOMElement` objects with bounding boxes, clickability heuristics, tree depth
-- `ScreenshotProcessor` — Resize and normalize screenshots
-- `crop_element_from_screenshot()` — Extract visual patches per element
-
-#### Augmentation (`augmentation.py`)
-
-Four strategies for domain generalization:
-
-| Strategy | What It Does |
-|----------|-------------|
-| **DOM Perturbation** | Drop attributes (15%), remove nodes (5%), shuffle CSS classes (10%) |
-| **Visual Augmentation** | Color jitter, random crop (85-100%), Gaussian blur |
-| **Text Masking** | Replace 30% of element text with `[MASK]` tokens |
-| **Consistency Loss** | Cosine similarity regularization between original & perturbed embeddings |
-
----
-
-### 3. Browser Environment — `environment/`
-
-#### BrowserEnvironment (`playwright_env.py`)
-
-Gym-like interface wrapping Playwright:
-
-```python
-env = BrowserEnvironment(headless=True)
-await env.start()
-
-state = await env.reset(url="https://example.com")
-# state.screenshot      → PIL Image
-# state.serialized_dom  → structured DOM text
-# state.action_history  → list of previous actions
-
-new_state = await env.step(WebAction(action="CLICK", element_id=32))
-```
-
-Features:
-- Full state extraction (DOM, screenshot, viewport info, URL, title)
-- Action execution with error handling (click, type, select, scroll)
-- Bounding box extraction via JavaScript
-- Mock mode for testing without a browser
-
-#### DOMSerializer (`dom_serializer.py`)
-
-Converts raw DOM into structured tokens:
-
-```
-<node id=32 tag=button depth=3 bbox=(0.125,0.278,0.234,0.056)>
-  text="Book Now"
-  attrs: class="btn-primary" aria-label="Book flight"
-</node>
-```
-
-Key features:
-- Normalized bounding boxes (0–1 relative to viewport)
-- Interactability detection (buttons, inputs, links, ARIA roles)
-- Viewport-proximity sorting (visible elements first)
-- Max 500 nodes, deterministic truncation
-
----
-
-### 4. Training Pipeline — `training/`
-
-#### VLATrainer (`train_supervised.py`)
-
-Multi-stage imitation learning:
-
-**Stage 1 — Single-Step Imitation** (5 epochs)
-- Input: task + DOM + screenshot + empty history
-- Target: ground-truth action JSON
-- Each sample is an independent (state, action) pair
-
-**Stage 2 — Multi-Step Imitation** (10 epochs)
-- Input: task + DOM + screenshot + ground-truth history
-- Target: next action JSON
-- Trains on full trajectories with teacher forcing
-
-**Stage 3 — RL Fine-Tuning** (optional, not active by default)
-
-Training hyperparameters:
-
-| Parameter | Value |
-|-----------|-------|
-| Optimizer | AdamW |
-| Learning rate | 2e-4 |
-| Weight decay | 0.01 |
-| Warmup | 10% of steps |
-| Precision | BF16 |
-| Gradient clipping | Max norm 1.0 |
-| Gradient accumulation | 4 steps |
-| Effective batch size | 16 |
-
----
-
-### 5. Evaluation — `evaluation/`
-
-#### VLAEvaluator (`evaluate.py`)
-
-Evaluates across three Mind2Web test splits:
-
-| Split | What It Tests |
-|-------|---------------|
-| `test_task` | New tasks on seen websites |
-| `test_website` | New websites in seen domains |
-| `test_domain` | Entirely new domains |
-
-Metrics computed:
-
-| Metric | Description |
-|--------|-------------|
-| Element Accuracy | Correct target element grounding |
-| Action Accuracy | Correct action type prediction |
-| Full Match | Exact match (action + element + value) |
-| Per-Action F1 | Precision/recall/F1 per action type |
-| Parse Success Rate | Valid JSON output fraction |
-| Mean Latency | Average inference time per step |
-| Failure Breakdown | Distribution of error types |
-
----
-
-### 6. Inference Engine — `inference/`
-
-#### VLAAgent (`run_agent.py`)
-
-End-to-end autonomous agent. The execution loop:
-
-1. Extract browser state (DOM + screenshot)
-2. Build multimodal prompt
-3. Generate action via Qwen2-VL
-4. Assess uncertainty (log-prob + beam disagreement)
-5. If uncertain → regenerate (up to 2 retries)
-6. Parse & validate JSON action
-7. Execute action in browser
-8. Check for failures (stale state, loops, errors)
-9. Repeat until DONE or max steps
-
----
-
-### 7. Safety — `memory/`
-
-#### FailureDetector (`failure_detector.py`)
-
-Monitors the agent for failure patterns:
-
-| Failure Type | How It's Detected |
-|-------------|-------------------|
-| Stale State | 3+ consecutive unchanged page states |
-| Error Page | Title/URL contains 404, 500, "not found", etc. |
-| Action Loop | Repeating action pattern in sliding window of 4 |
-| Timeout | Total steps exceed max (default: 30) |
-
----
-
-### 8. Utilities — `utils/`
-
-**Config** (`config.py`) — Hierarchical dataclass configuration with YAML overlay. Groups: Model, Training, Data, Environment, Uncertainty, Evaluation, Logging.
-
-**Logging** (`logging.py`) — Console (human-readable) + file (JSON Lines) handlers, structured metric logging, `@timed` decorator and `timer()` context manager for profiling.
-
----
-
-## Installation
-
-**Prerequisites:**
+### Prerequisites
 - Python 3.10+
-- CUDA GPU (~10GB VRAM for QLoRA)
+- Git
+- For local training/inference: a CUDA GPU is strongly recommended. Earlier project notes estimate about 10 GB VRAM for 4-bit QLoRA. CPU works for smoke tests and mock runs but is very slow for the model.
+- For the Groq backend: a Groq API key (no GPU needed).
+- Internet access on first run to download `Qwen/Qwen2-VL-2B-Instruct` and `osunlp/Multimodal-Mind2Web` from Hugging Face.
+
+### Steps
 
 ```bash
-# Clone
+# 1. Clone
 git clone https://github.com/simran-kalkeri/web-vla-agent.git
-cd web-vla-agent/web_vla_agent
+cd web-vla-agent
 
-# Install
-pip install -e .
+# 2. Create a virtual environment
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
 
-# Install browser
-playwright install chromium
+# 3. Install core dependencies (pinned)
+pip install -r requirements.txt
 
-# (Optional) Dev dependencies
-pip install -e ".[dev]"
+# 4. Install the remaining runtime dependencies used by the code
+pip install playwright beautifulsoup4 lxml bitsandbytes
+pip install groq python-dotenv          # only for --backend groq
+pip install sentence-transformers       # optional, for the semantic candidate ranker
+pip install pytest                      # for tests
+
+# 5. Install the browser
+python -m playwright install chromium
+
+# 6. Work from the project directory (imports are relative to it)
+cd web_vla_agent
 ```
+
+> `pyproject.toml` also declares dependencies and the console scripts `vla-train`, `vla-eval` and `vla-agent`. It uses a flat layout with several top-level packages and no explicit package list, so `pip install -e .` may fail with setuptools' "multiple top-level packages" error. Running the modules with `python -m ...` from `web_vla_agent/` (as shown below) works without installing the package.
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `GROQ_API_KEY` | For `--backend groq` | Groq API key. Can also be placed in a `.env` file (loaded with `python-dotenv`). |
+| `VLA_CONFIG` | No | Path to a custom YAML config (otherwise `configs/default.yaml` / `--config`). |
+| `WANDB_API_KEY` | No | Only if you enable `logging.use_wandb`. |
+
+Example `.env` (never commit it):
+
+```bash
+GROQ_API_KEY=your_groq_api_key_here
+```
+
+### Configuration
+All hyperparameters live in [`web_vla_agent/configs/default.yaml`](web_vla_agent/configs/default.yaml). Key defaults:
+
+| Section | Defaults |
+|---|---|
+| `model` | `Qwen/Qwen2-VL-2B-Instruct`, QLoRA 4-bit, LoRA r=16 / alpha=32, `max_new_tokens=256`, `temperature=0.1` |
+| `training` | Stage 1: 3 epochs, Stage 2: 5 epochs, lr `2e-4`, batch 1 x grad-accum 8, BF16, `max_seq_length=2048`, checkpoints in `checkpoints_v2/` |
+| `data` | `osunlp/Multimodal-Mind2Web`, 64 candidates (1 positive + 63 negatives), up to 120 DOM nodes, 10 history actions |
+| `environment` | `headless: false`, 1280x720 viewport, 30 s timeout, `max_steps: 30` |
+| `uncertainty` | log-prob threshold `-2.0`, beam width 3, max 2 regenerations |
+| `groq` | `meta-llama/llama-4-scout-17b-16e-instruct`, `temperature=0.2` |
 
 ---
 
 ## Usage
 
+All commands are run from `web-vla-agent/web_vla_agent/`.
+
+### Run the agent on a live site (cloud backend, no GPU)
+
+```bash
+python -m inference.run_agent \
+    --backend groq \
+    --url "https://duckduckgo.com" \
+    --task "Search for Python tutorials" \
+    --max-steps 10
+```
+
+### Run the agent with the local model
+
+```bash
+# Base model
+python -m inference.run_agent --url "https://example.com" --task "Open the contact page" --device cuda
+
+# With a fine-tuned LoRA checkpoint
+python -m inference.run_agent --url "https://example.com" --task "Open the contact page" \
+    --checkpoint checkpoints_v2/<checkpoint_dir> --device cuda
+
+# Mock browser (no Playwright window)
+python -m inference.run_agent --url "https://example.com" --task "Click the most relevant link" --mock
+```
+
+`run_agent.py` options: `--url` (required), `--task` (required), `--backend {local,groq}`, `--groq-model`, `--device` (default `cpu`), `--checkpoint`, `--mock`, `--max-steps`, `--config`, `--output-dir` (default `inference_output`).
+
+### Run several tasks in sequence
+
+Create `tasks.json`:
+
+```json
+[
+  {"url": "https://duckduckgo.com", "task": "Search for Python tutorials"},
+  {"url": "https://en.wikipedia.org", "task": "Search for Machine Learning"},
+  {"url": "https://news.ycombinator.com", "task": "Find the top post today"}
+]
+```
+
+```bash
+python -m inference.run_tasks --tasks tasks.json --backend groq --max-steps 10
+```
+
+Screenshots for each task are written to `inference_output/task_XX/` and a pass/fail summary table is printed.
+
 ### Train
 
 ```bash
-python -m training.train_supervised
+# Stage 1: single-step imitation (start small to check memory)
+python -m training.train_supervised --stage 1 --device cuda --max-samples 200
+
+# Stage 2: multi-step trajectories, continuing from a Stage 1 checkpoint
+python -m training.train_supervised --stage 2 --device cuda \
+    --checkpoint checkpoints_v2/<stage1_checkpoint>
 ```
+
+Options: `--config`, `--device` (default `cuda`), `--stage {1,2,3}`, `--max-samples`, `--checkpoint`.
 
 ### Evaluate
 
 ```bash
-python -m evaluation.evaluate \
-    --checkpoint checkpoints/stage2_best \
-    --splits test_task test_website test_domain
+python -m evaluation.evaluate --split test_task --checkpoint checkpoints_v2/<checkpoint_dir> \
+    --device cuda --max-samples 200
 ```
 
-### Run the Agent
+Results are saved to `evaluation_results.json`.
 
-```bash
-python -m inference.run_agent \
-    --url "https://www.example.com" \
-    --task "Find the contact page" \
-    --checkpoint checkpoints/stage2_best
-```
+### Action space
 
-### Run Tests
+| Action | Example output |
+|---|---|
+| `CLICK` | `{"action": "CLICK", "candidate": 3}` |
+| `TYPE` | `{"action": "TYPE", "candidate": 0, "value": "Brooklyn"}` |
+| `SELECT` | `{"action": "SELECT", "candidate": 8, "value": "Economy"}` |
+| `SCROLL` | `{"action": "SCROLL"}` |
+| `STOP` / `DONE` | `{"action": "STOP"}` |
 
-```bash
-pytest tests/ -v
-```
-
----
-
-## Configuration
-
-All settings live in `configs/default.yaml`. Override with:
-
-```bash
-export VLA_CONFIG=/path/to/custom.yaml
-```
-
-Key sections:
-
-```yaml
-model:
-  name: "Qwen/Qwen2-VL-2B-Instruct"
-  use_qlora: true
-  lora_r: 16
-  quantization_bits: 4
-
-training:
-  stage1_epochs: 5
-  stage2_epochs: 10
-  learning_rate: 2.0e-4
-  batch_size: 4
-  bf16: true
-
-data:
-  dataset_name: "osunlp/Multimodal-Mind2Web"
-  max_dom_nodes: 500
-
-environment:
-  headless: true
-  viewport_width: 1280
-  viewport_height: 720
-  max_steps: 30
-
-uncertainty:
-  min_log_prob_threshold: -2.0
-  beam_width: 3
-```
-
----
-
-## Training Guide
-
-### Data
-
-The pipeline downloads automatically from HuggingFace:
+### Python API
 
 ```python
-from data.mind2web_loader import Mind2WebLoader
+import asyncio
+from inference.run_agent import VLAAgent
+from utils.config import load_config
 
-loader = Mind2WebLoader()
-train_samples = loader.build_training_examples(split="train")      # single-step
-trajectories  = loader.build_trajectories(split="train")           # multi-step
+agent = VLAAgent(config=load_config(), device="cpu", use_mock=False, backend="groq")
+agent.load_model()
+result = asyncio.run(agent.run_task(url="https://duckduckgo.com",
+                                    task="Search for Python tutorials",
+                                    max_steps=10))
+print(result["success"], result["total_steps"], result["final_url"])
 ```
-
-### Training Stages
-
-```
-Stage 1 (5 epochs)          Stage 2 (10 epochs)         Stage 3 (optional)
-Single-step imitation  ───▶  Multi-step w/ history  ───▶  RL fine-tuning
-Learn individual actions     Learn sequential decisions   Online improvement
-```
-
-### GPU Requirements
-
-| Setup | VRAM Needed |
-|-------|-------------|
-| QLoRA 4-bit (default) | ~10 GB |
-| Full fine-tune | ~20 GB |
-| Batch 4 + grad accum 4 | ~12 GB |
 
 ---
 
-## Evaluation
+## API Documentation
 
-### Target Metrics
-
-| Metric | Target |
-|--------|--------|
-| Element Accuracy | 35–45% |
-| Recall@5 | ≥ 60% |
-| Action Accuracy | ≥ 70% |
-| Macro F1 | ≥ 0.6 |
+Not applicable. This project does not expose an HTTP API; it is driven from the command line or the Python API shown above.
 
 ---
 
-## Action Space
+## Testing
 
-| Action | JSON Format | Description |
-|--------|------------|-------------|
-| CLICK | `{"action": "CLICK", "element_id": 32}` | Click on element |
-| TYPE | `{"action": "TYPE", "element_id": 15, "value": "Brooklyn"}` | Type text into field |
-| SELECT | `{"action": "SELECT", "element_id": 8, "value": "Economy"}` | Select dropdown option |
-| SCROLL | `{"action": "SCROLL", "direction": "down", "amount": 300}` | Scroll the page |
-| DONE | `{"action": "DONE"}` | Task complete |
+From `web_vla_agent/`:
+
+```bash
+# All tests with pytest
+pytest -q
+
+# Built-in smoke harness (CPU only, no model or dataset download)
+python -m tests.test_smoke
+
+# LoRA target-module discovery tests
+python -m tests.test_lora_targets
+```
+
+The smoke tests cover imports, config loading, DOM serialization, the mock browser environment, prompt building, action decoding, uncertainty, the failure detector and candidate-format alignment between training and inference.
 
 ---
 
-## Research Highlights
+## Deployment
 
-1. **End-to-End Multimodal Grounding** — Joint element grounding and action generation in a single autoregressive pass, unlike pipeline approaches that separate ranking from prediction.
+There is no deployment configuration (Dockerfile, CI or cloud config) in the repository. General guidance:
 
-2. **Structured DOM Tokenization** — Per-node tokens with normalized bounding boxes and viewport metadata, giving geometric and structural signals instead of flat HTML.
+- **Training** is best run on a single CUDA GPU machine or cloud GPU instance. Install the dependencies above, then run the training commands; checkpoints are written to `training.checkpoint_dir`.
+- **Running the agent** on a server needs Playwright's Chromium (`python -m playwright install --with-deps chromium` on Linux) and `environment.headless: true` in the config.
+- **GPU-free deployment** is possible with `--backend groq`; provide `GROQ_API_KEY` through the environment or a secrets manager rather than a committed `.env`.
 
-3. **Token-Level Uncertainty** — Generative log probabilities + beam disagreement for confidence-aware action selection, with validation-set calibration.
+---
 
-4. **Domain Perturbation** — DOM augmentation + visual augmentation + text masking + contrastive consistency loss for robust cross-domain transfer.
+## Contributing
 
-5. **Multi-Stage Curriculum** — Progressive training: single actions first, then sequential decision-making with action histories.
+Contributions are welcome.
+
+1. Fork the repository and create a feature branch: `git checkout -b feature/my-change`.
+2. Keep changes focused; follow the existing style (`ruff` line length 100, Python 3.10 target).
+3. Run `pytest -q` (and `python -m tests.test_smoke`) before submitting.
+4. Commit with a clear message and open a pull request describing what changed, why, and how you tested it.
+5. For larger changes (new backends, training stages), please open an issue first to discuss the approach.
+
+---
+
+## Roadmap / Future Improvements
+
+- Implement **Stage 3 RL fine-tuning** (already reserved in the config and CLI; `pyproject.toml` lists an `rl` extra with Gymnasium and Stable-Baselines3).
+- Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
+- Publish **evaluation results** on `test_task`, `test_website` and `test_domain` against the target metrics above.
+- Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
+- Consolidate dependencies (`requirements.txt` vs `pyproject.toml`) and fix packaging so `pip install -e .` works.
+- Add CI to run the smoke tests on every push.
 
 ---
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+No license has been chosen for this project yet, so all rights are reserved by the author. Open an issue if you'd like to use it.
 
 ---
 
-*Built with PyTorch, HuggingFace Transformers, and Playwright*
+## Contact / Author
+
+**Simran Kalkeri**
+- GitHub: [@simran-kalkeri](https://github.com/simran-kalkeri)
+- LinkedIn: [simran-kalkeri](https://www.linkedin.com/in/simran-kalkeri/)
+
+This project was built with a collaborator; see all [contributors](https://github.com/simran-kalkeri/web-vla-agent/graphs/contributors).
