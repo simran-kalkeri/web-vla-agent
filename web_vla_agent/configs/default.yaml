@@ -71,6 +71,7 @@ environment:
   viewport_width: 1280
   viewport_height: 720
   timeout_ms: 30000
+  episode_timeout_s: 600     # whole-episode budget, includes model latency
   max_steps: 30
   max_scroll_attempts: 3
 
@@ -93,17 +94,11 @@ logging:
 # Used when --backend groq is passed to inference/run_agent.py.
 # Requires GROQ_API_KEY environment variable (or in a .env file).
 #
-# Recommended vision-capable models:
-#   meta-llama/llama-4-scout-17b-16e-instruct   (fast, multimodal) ← default
-#   meta-llama/llama-4-maverick-17b-128e-instruct
-#   llama-3.2-11b-vision-preview
-#   llama-3.2-90b-vision-preview
-#
-# Text-only (no screenshot) alternatives:
-#   llama-3.3-70b-versatile
-#   llama-3.1-8b-instant
+# Vision-capable model on Groq (December 2026): qwen/qwen3.8-27b
+# Groq retires models regularly; list the current ones with
+# Groq().models.list() and change `model` below if needed.
 groq:
-  model: "meta-llama/llama-4-scout-17b-16e-instruct"
+  model: "qwen/qwen3.8-27b"
   max_new_tokens: 256
   temperature: 0.2
   top_p: 0.9

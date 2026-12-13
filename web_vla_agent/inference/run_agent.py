@@ -105,6 +105,7 @@ class VLAAgent:
             viewport_width=self.config.environment.viewport_width,
             viewport_height=self.config.environment.viewport_height,
             use_mock=use_mock,
+            episode_timeout_s=getattr(self.config.environment, "episode_timeout_s", 600.0),
         )
         self.failure_detector = FailureDetector(
             loop_window=4,
@@ -339,6 +340,20 @@ class VLAAgent:
                 logger.info(
                     f"  → Page: {new_state.page_title} URL: {new_state.url}"
                 )
+
+                # The environment refused or failed the action (episode
+                # timeout, max steps, element not found): surface it
+                # instead of carrying on as if the action had happened.
+                if new_state.error:
+                    logger.warning(f"Action not executed: {new_state.error}")
+                    if new_state.done:
+                        return self._make_result(
+                            success=False,
+                            steps=step_results,
+                            start_time=start_time,
+                            url=new_state.url,
+                            error=new_state.error,
+                        )
 
                 # Save step screenshot
                 if new_state.screenshot and self.output_dir:

@@ -253,9 +253,14 @@ class BrowserEnvironment:
         viewport_width: int = 1280,
         viewport_height: int = 720,
         use_mock: bool = False,
+        episode_timeout_s: float = 600.0,
     ):
         self.max_steps = max_steps
         self.timeout = timeout
+        # Wall-clock budget for a whole episode. Kept separate from the
+        # per-action timeout: model latency (CPU inference, rate-limited
+        # APIs) counts towards it, so it must be well above one action.
+        self.episode_timeout_s = episode_timeout_s
         self.headless = headless
         self.viewport_width = viewport_width
         self.viewport_height = viewport_height
@@ -333,12 +338,12 @@ class BrowserEnvironment:
             state.error = f"Max steps ({self.max_steps}) exceeded"
             return state
 
-        # Check timeout
+        # Check episode timeout
         elapsed = time.time() - self._start_time if self._start_time else 0
-        if elapsed > self.timeout / 1000 * 2:  # 2x action timeout as global timeout
+        if self.episode_timeout_s and elapsed > self.episode_timeout_s:
             state = await self.extract_state() if not self.use_mock else self._mock_state("")
             state.done = True
-            state.error = f"Global timeout ({elapsed:.0f}s)"
+            state.error = f"Episode timeout ({elapsed:.0f}s > {self.episode_timeout_s:.0f}s)"
             return state
 
         # Record action in history

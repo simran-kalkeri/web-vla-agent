@@ -21,15 +21,13 @@ Notes on feature parity:
   - Vision: screenshots are base64-encoded and sent as image_url content
     blocks (OpenAI-compatible vision format that Groq supports).
 
-Supported vision models (Groq, April 2026):
-  - meta-llama/llama-4-scout-17b-16e-instruct  (recommended, fast)
-  - meta-llama/llama-4-maverick-17b-128e-instruct
-  - llama-3.2-11b-vision-preview
-  - llama-3.2-90b-vision-preview
+Vision model (Groq, December 2026):
+  - qwen/qwen3.8-27b  (default; accepts screenshots)
 
-Text-only fallback (no screenshot):
-  - llama-3.3-70b-versatile
-  - llama-3.1-8b-instant
+Groq retires models regularly (the Llama 4 Scout / Maverick and Llama 3.2
+vision previews used earlier are no longer served). Check
+``client.models.list()`` and set ``groq.model`` in the config or
+``--groq-model`` on the command line if the default disappears.
 """
 from __future__ import annotations
 
@@ -37,6 +35,7 @@ import base64
 import io
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ class GroqModel:
         groq_cfg = getattr(self.config, "groq", None)
         self.model_name: str = (
             getattr(groq_cfg, "model", None)
-            or "meta-llama/llama-4-scout-17b-16e-instruct"
+            or "qwen/qwen3.8-27b"
         )
         self.max_new_tokens: int = (
             getattr(groq_cfg, "max_new_tokens", None)
@@ -229,15 +228,37 @@ class GroqModel:
         # Groq requires temperature > 0 for sampling; clamp to avoid errors
         safe_temp = max(temperature, 0.01)
 
-        response = self._client.chat.completions.create(
-            model=self.model_name,
-            messages=messages,
-            max_tokens=max_new_tokens,
-            temperature=safe_temp,
-            top_p=top_p,
-            stream=False,
-        )
-        return response.choices[0].message.content or ""
+        import groq
+
+        # Retry rate limits and transient server errors with backoff, so a
+        # throttled request is not silently scored as a wrong action.
+        retryable = (groq.RateLimitError, groq.APIConnectionError,
+                     groq.InternalServerError)
+        delay = 2.0
+        for attempt in range(8):
+            try:
+                response = self._client.chat.completions.create(
+                    model=self.model_name,
+                    messages=messages,
+                    max_tokens=max_new_tokens,
+                    temperature=safe_temp,
+                    top_p=top_p,
+                    stream=False,
+                )
+                return response.choices[0].message.content or ""
+            except retryable as exc:
+                if attempt == 7:
+                    raise
+                wait = delay
+                headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+                try:
+                    wait = max(wait, float(headers.get("retry-after", 0)))
+                except (TypeError, ValueError):
+                    pass
+                logger.warning(f"Groq {type(exc).__name__}; retrying in {wait:.0f}s")
+                time.sleep(wait)
+                delay = min(delay * 2, 60.0)
+        return ""
 
     # ── Public API (mirrors VLAModel) ────────────────────────────
 
@@ -282,14 +303,19 @@ class GroqModel:
 
         groq_messages = self._convert_messages(messages, image)
 
+        error = None
         try:
             text = self._call_api(groq_messages, max_new_tokens, temperature, top_p)
         except Exception as exc:
             logger.error(f"Groq API error: {exc}")
-            # Return empty text — action decoder will flag as invalid
+            # Return empty text — action decoder will flag as invalid.
+            # "error" lets evaluation tell an API failure from a wrong answer.
             text = ""
+            error = f"{type(exc).__name__}: {exc}"
 
         result: Dict[str, Any] = {"text": text}
+        if error:
+            result["error"] = error
         if return_log_probs:
             # Groq does not provide per-token log-probs.
             # Return neutral value (0.0) so uncertainty check never fires.

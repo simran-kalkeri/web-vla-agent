@@ -41,6 +41,14 @@ _OP_MAP = {
 }
 
 
+def _node_id(value) -> int:
+    """Return a backend_node_id as an int, or -1 if missing or malformed."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
 @dataclass
 class Mind2WebSample:
     """A single training sample from Multimodal-Mind2Web."""
@@ -161,8 +169,11 @@ class Mind2WebLoader:
         else:
             ds = load_dataset(self.dataset_name, split=split)
 
-        if max_samples and not streaming:
-            ds = ds.select(range(min(max_samples, len(ds))))
+        if max_samples:
+            if streaming:
+                ds = ds.take(max_samples)
+            else:
+                ds = ds.select(range(min(max_samples, len(ds))))
 
         return ds
 
@@ -356,7 +367,7 @@ class Mind2WebLoader:
             return [], -1, -1
 
         # C4 FIX: capture ground-truth backend_node_id
-        gt_backend_node_id = pos_element.get("backend_node_id", -1)
+        gt_backend_node_id = _node_id(pos_element.get("backend_node_id", -1))
 
         # Extract negative candidates (limit count)
         neg_elements = []
@@ -506,12 +517,10 @@ class Mind2WebLoader:
                     text = " | ".join(attr_texts[:3])  # Take first 3
 
             # Extract backend_node_id (may be in attributes dict or top-level)
-            backend_node_id = candidate.get("backend_node_id", -1)
+            # Mind2Web stores ids as strings ("128"); normalise to int
+            backend_node_id = _node_id(candidate.get("backend_node_id", -1))
             if backend_node_id == -1:
-                try:
-                    backend_node_id = int(attributes.get("backend_node_id", -1))
-                except (ValueError, TypeError):
-                    backend_node_id = -1
+                backend_node_id = _node_id(attributes.get("backend_node_id", -1))
 
             # I4: Extract bounding_box_rect for spatial grounding
             bbox = None
@@ -611,6 +620,7 @@ class Mind2WebLoader:
         split: str = "train",
         max_samples: Optional[int] = None,
         include_screenshot: bool = True,
+        streaming: bool = False,
     ) -> List[Mind2WebSample]:
         """
         Build all training examples from the dataset.
@@ -619,7 +629,7 @@ class Mind2WebLoader:
         generates a SCROLL action that teaches the model to scroll when
         the target element would be below the viewport.
         """
-        ds = self.load_dataset(split=split, max_samples=max_samples)
+        ds = self.load_dataset(split=split, max_samples=max_samples, streaming=streaming)
         samples = []
         scroll_count = 0
 

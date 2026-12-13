@@ -4,7 +4,7 @@
 
 Web VLA Agent looks at a live web page (screenshot + DOM), reads a task such as *"Search for Python tutorials"*, picks the right element from a numbered list of candidates, and emits one JSON action (`CLICK`, `TYPE`, `SELECT`, `SCROLL`, `STOP`). It then executes that action in a Playwright-controlled browser and repeats until the task is done.
 
-The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen2-VL-2B-Instruct with LoRA/QLoRA) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (Groq-hosted Llama 4 Scout) so the agent can run without a local GPU.
+The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen2-VL-2B-Instruct with LoRA/QLoRA) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -65,7 +65,7 @@ flowchart LR
 
 ### Inference backends
 - **`local`**: Qwen2-VL on your machine (CPU or CUDA), optionally with a trained LoRA checkpoint.
-- **`groq`**: drop-in cloud backend using the Groq API (default model `meta-llama/llama-4-scout-17b-16e-instruct`); screenshots are sent as base64 images. No local GPU required.
+- **`groq`**: drop-in cloud backend using the Groq API (default model `qwen/qwen3.8-27b`; Groq retires models often, so override it with `--groq-model` or `groq.model` if needed); screenshots are sent as base64 images. No local GPU required.
 
 ### Robustness and safety
 - **Token-level uncertainty**: average log-probability threshold (`-2.0`) and beam disagreement trigger up to 2 regenerations (local backend; Groq does not expose log-probs).
@@ -119,7 +119,7 @@ File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 |---|---|
 | **Frontend** | None (command-line tool) |
 | **Backend** | Python 3.10+, asyncio, Playwright (Chromium), BeautifulSoup4 + lxml |
-| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, `qwen-vl-utils`, Hugging Face Datasets; Qwen2-VL-2B-Instruct; optional Groq API (Llama 4 Scout) and sentence-transformers |
+| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, `qwen-vl-utils`, Hugging Face Datasets; Qwen2-VL-2B-Instruct; optional Groq API (`qwen/qwen3.8-27b`) and sentence-transformers |
 | **Database** | None |
 | **Tools & DevOps** | YAML config + dataclasses, structured JSON-lines logging, optional Weights & Biases, pytest, ruff, setuptools (`pyproject.toml`) |
 
@@ -237,9 +237,9 @@ All hyperparameters live in [`web_vla_agent/configs/default.yaml`](web_vla_agent
 | `model` | `Qwen/Qwen2-VL-2B-Instruct`, QLoRA 4-bit, LoRA r=16 / alpha=32, `max_new_tokens=256`, `temperature=0.1` |
 | `training` | Stage 1: 3 epochs, Stage 2: 5 epochs, lr `2e-4`, batch 1 x grad-accum 8, BF16, `max_seq_length=2048`, checkpoints in `checkpoints_v2/` |
 | `data` | `osunlp/Multimodal-Mind2Web`, 64 candidates (1 positive + 63 negatives), up to 120 DOM nodes, 10 history actions |
-| `environment` | `headless: false`, 1280x720 viewport, 30 s timeout, `max_steps: 30` |
+| `environment` | `headless: false`, 1280x720 viewport, 30 s action timeout, 600 s episode timeout, `max_steps: 30` |
 | `uncertainty` | log-prob threshold `-2.0`, beam width 3, max 2 regenerations |
-| `groq` | `meta-llama/llama-4-scout-17b-16e-instruct`, `temperature=0.2` |
+| `groq` | `qwen/qwen3.8-27b`, `temperature=0.2` |
 
 ---
 
@@ -302,16 +302,26 @@ python -m training.train_supervised --stage 2 --device cuda \
     --checkpoint checkpoints_v2/<stage1_checkpoint>
 ```
 
-Options: `--config`, `--device` (default `cuda`), `--stage {1,2,3}`, `--max-samples`, `--checkpoint`.
+Options: `--config`, `--device` (default `cuda`), `--stage {1,2}`, `--max-samples`, `--checkpoint`, `--insecure-ssl`.
 
 ### Evaluate
 
 ```bash
+# Fine-tuned local model
 python -m evaluation.evaluate --split test_task --checkpoint checkpoints_v2/<checkpoint_dir> \
     --device cuda --max-samples 200
+
+# Zero-shot baseline through Groq (no GPU), streaming only the rows it needs
+python -m evaluation.evaluate --backend groq --split test_task --streaming \
+    --max-samples 100 --resume results/test_task.jsonl --output results/test_task.json
 ```
 
-Results are saved to `evaluation_results.json`.
+Results are saved to `--output` (default `evaluation_results.json`), together with the backend, model and split used.
+
+- `--resume FILE` appends each finished sample to `FILE` and skips those samples when the command is run again, so a run that stops on an API quota can continue later.
+- Samples where the model call itself fails (rate limit, network) are reported as `api_errors` and are **not** scored as wrong answers.
+- Candidate order is seeded from `training.seed`, so repeated runs see identical inputs.
+- Groq's free tier allows about 200K tokens per day for the default model; one Mind2Web step with a screenshot and 64 candidates is about 4.5K tokens.
 
 ### Action space
 

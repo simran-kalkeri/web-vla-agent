@@ -9,6 +9,7 @@ qwen-vl-utils>=0.0.8
 Pillow>=10.0
 numpy>=1.24,<2.0
 datasets>=2.14
+pyarrow>=21.0,<22    # newer pyarrow needs NumPy 2, which conflicts with numpy<2.0 above
 pyyaml>=6.0
 tqdm>=4.65
 

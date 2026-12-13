@@ -12,6 +12,7 @@ Implements all required metrics:
 """
 from __future__ import annotations
 
+import dataclasses
 import gc
 import json
 import logging
@@ -67,6 +68,7 @@ class VLAEvaluator:
         self.results: List[TaskResult] = []
         self.step_results: List[StepResult] = []
         self.task_results: List[bool] = []      # M1: task-level success tracking
+        self.api_errors: int = 0                # model calls that failed (not scored)
 
     def evaluate_step(
         self,
@@ -141,9 +143,16 @@ class VLAEvaluator:
         prompt_builder,
         action_decoder,
         max_samples: Optional[int] = None,
+        results_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Evaluate model on a batch of samples.
+
+        If ``results_path`` is given, each finished sample is appended to it
+        as one JSON line, and samples already in the file are not re-run, so
+        an interrupted run (e.g. an API daily quota) can be resumed. Samples
+        where the model call itself failed (``result["error"]``) are not
+        scored; they are counted in ``api_errors`` and retried on resume.
 
         Parameters
         ----------
@@ -157,8 +166,25 @@ class VLAEvaluator:
 
         import torch
 
+        done = set()
+        if results_path and os.path.exists(results_path):
+            with open(results_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    idx = row.pop("index")
+                    if idx in done or idx >= len(eval_samples):
+                        continue
+                    done.add(idx)
+                    self.step_results.append(StepResult(**row))
+            logger.info(f"Resuming: {len(done)} samples already in {results_path}")
+
         for i, sample in enumerate(eval_samples):
+            if i in done:
+                continue
             result = None
+            n_before = len(self.step_results)
             try:
                 # Build prompt using candidate list
                 messages = prompt_builder.build_chat_messages(
@@ -177,6 +203,12 @@ class VLAEvaluator:
                     return_log_probs=False,
                 )
                 latency_ms = (time.time() - start) * 1000
+
+                if result.get("error"):
+                    # The model never answered: don't score it as wrong
+                    self.api_errors += 1
+                    logger.warning(f"Sample {i} skipped, model call failed: {result['error']}")
+                    continue
 
                 # Parse prediction
                 pred_action = action_decoder.parse(result["text"])
@@ -204,10 +236,16 @@ class VLAEvaluator:
             finally:
                 del result
                 gc.collect()
-                torch.cuda.empty_cache()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+            if results_path and len(self.step_results) > n_before:
+                row = {"index": i, **dataclasses.asdict(self.step_results[-1])}
+                with open(results_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
 
             if (i + 1) % 10 == 0:
-                mem_mb = torch.cuda.memory_allocated() / 1024 ** 2
+                mem_mb = torch.cuda.memory_allocated() / 1024 ** 2 if torch.cuda.is_available() else 0
                 logger.info(f"Evaluated {i + 1}/{len(eval_samples)} | GPU mem: {mem_mb:.0f} MB")
 
         return self.compute_metrics()
@@ -234,6 +272,7 @@ class VLAEvaluator:
             "total_samples": total,
             "valid_samples": len(valid),
             "parse_success_rate": len(valid) / total,
+            "api_errors": getattr(self, "api_errors", 0),
         }
 
         if valid:
@@ -326,6 +365,8 @@ class VLAEvaluator:
         print("=" * 60)
 
         print(f"\n  Total samples:      {metrics.get('total_samples', 0)}")
+        if metrics.get("api_errors"):
+            print(f"  Skipped (API error): {metrics['api_errors']}")
         print(f"  Parse success rate: {metrics.get('parse_success_rate', 0):.1%}")
         print(f"\n  Element accuracy:   {metrics.get('element_accuracy', 0):.1%}")
         print(f"  Action accuracy:    {metrics.get('action_accuracy', 0):.1%}")
@@ -364,6 +405,17 @@ def main():
     parser.add_argument("--split", type=str, default="test_task")
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--max-samples", type=int, default=None)
+    parser.add_argument("--backend", type=str, default="local", choices=["local", "groq"],
+                        help="local = Qwen2-VL (+ LoRA checkpoint); groq = Groq cloud API")
+    parser.add_argument("--groq-model", type=str, default=None,
+                        help="Override the Groq model id from the config")
+    parser.add_argument("--streaming", action="store_true",
+                        help="Stream the split instead of downloading all of it "
+                             "(use with --max-samples)")
+    parser.add_argument("--output", type=str, default="evaluation_results.json")
+    parser.add_argument("--resume", type=str, default=None, metavar="JSONL",
+                        help="Per-sample results file: finished samples are appended "
+                             "to it and skipped when the command is run again")
     parser.add_argument("--insecure-ssl", action="store_true",
                         help="Skip HTTPS certificate checks (only for networks that "
                              "intercept TLS; also VLA_INSECURE_SSL=1)")
@@ -375,7 +427,6 @@ def main():
 
     from utils.config import load_config
     from utils.logging import get_logger
-    from models.vla_model import VLAModel
     from models.prompt_builder import PromptBuilder
     from models.action_decoder import ActionDecoder
     from data.mind2web_loader import Mind2WebLoader
@@ -383,18 +434,42 @@ def main():
     config = load_config(args.config)
     log = get_logger("vla.eval")
 
-    # Load model
-    model = VLAModel(config=config, device=args.device)
-    model.load()
-    if args.checkpoint:
-        model.load_lora(args.checkpoint)
+    # Candidate lists are shuffled while loading: fix the seed so every run
+    # (and every resumed run) sees the same candidates in the same order.
+    import random
+    import numpy as np
+    random.seed(config.training.seed)
+    np.random.seed(config.training.seed)
 
-    # Load test data
-    loader = Mind2WebLoader(dataset_name=config.data.dataset_name)
+    # Load model
+    if args.backend == "groq":
+        from models.groq_model import GroqModel
+        model = GroqModel(config=config)
+        if args.groq_model:
+            model.model_name = args.groq_model
+        model.load()
+        if args.checkpoint:
+            log.warning("--checkpoint is ignored with --backend groq")
+    else:
+        from models.vla_model import VLAModel
+        model = VLAModel(config=config, device=args.device)
+        model.load()
+        if args.checkpoint:
+            model.load_lora(args.checkpoint)
+
+    # Load test data. Scroll augmentation is a training-time trick; it must
+    # stay off here so the test set only contains real Mind2Web actions.
+    loader = Mind2WebLoader(
+        dataset_name=config.data.dataset_name,
+        max_dom_nodes=config.data.max_dom_nodes,
+        max_neg_candidates=getattr(config.data, "max_neg_candidates", 63),
+        scroll_augmentation=False,
+    )
     test_samples = loader.build_training_examples(
         split=args.split,
         max_samples=args.max_samples,
         include_screenshot=True,
+        streaming=args.streaming,
     )
     log.info(f"Loaded {len(test_samples)} test samples from {args.split}")
 
@@ -409,14 +484,23 @@ def main():
         prompt_builder=prompt_builder,
         action_decoder=decoder,
         max_samples=args.max_samples,
+        results_path=args.resume,
     )
 
     evaluator.print_report(metrics)
 
     # Save results
-    with open("evaluation_results.json", "w") as f:
+    metrics["run"] = {
+        "backend": args.backend,
+        "model": getattr(model, "model_name", config.model.name),
+        "checkpoint": args.checkpoint,
+        "split": args.split,
+        "max_samples": args.max_samples,
+        "num_samples": len(test_samples),
+    }
+    with open(args.output, "w") as f:
         json.dump(metrics, f, indent=2)
-    log.info("Results saved to evaluation_results.json")
+    log.info(f"Results saved to {args.output}")
 
 
 if __name__ == "__main__":

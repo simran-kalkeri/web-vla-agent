@@ -78,6 +78,7 @@ class EnvironmentConfig:
     viewport_width: int = 1280
     viewport_height: int = 720
     timeout_ms: int = 30000
+    episode_timeout_s: float = 600.0
     max_steps: int = 30
     max_scroll_attempts: int = 3
 
@@ -108,7 +109,7 @@ class LoggingConfig:
 class GroqConfig:
     """Settings for the Groq cloud inference backend."""
     # Vision-capable model recommended for web agent tasks
-    model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    model: str = "qwen/qwen3.8-27b"
     max_new_tokens: int = 256
     temperature: float = 0.2
     top_p: float = 0.9
