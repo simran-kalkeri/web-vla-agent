@@ -32,8 +32,8 @@ def test_config():
     cfg = load_config()
     assert cfg.model.name == "Qwen/Qwen2-VL-2B-Instruct"
     assert cfg.model.lora_r == 16
-    assert cfg.training.stage1_epochs == 5
-    assert cfg.training.stage2_epochs == 3
+    assert cfg.training.stage1_epochs == 3
+    assert cfg.training.stage2_epochs == 5
     assert cfg.training.bf16 is True
     assert cfg.data.max_dom_nodes == 120
     assert cfg.uncertainty.min_log_prob_threshold == -2.0
@@ -390,14 +390,15 @@ def test_candidate_format():
     assert "[3]" in line
     assert "BUTTON" in line
     assert "Submit Flight Search" in line
-    assert 'role="tab"' in line
+    # Attributes are only used as a label fallback when there is no text
+    assert 'role="tab"' not in line
 
     # Candidate list
     candidates = [
         {"candidate_index": 0, "tag": "button", "text": "Search"},
         {"candidate_index": 1, "tag": "input", "text": "", "attributes": {"placeholder": "City"}},
     ]
-    text = PromptBuilder.format_candidate_list(candidates)
+    text = PromptBuilder().format_candidate_list(candidates)
     assert "[0]" in text
     assert "[1]" in text
     assert "BUTTON" in text

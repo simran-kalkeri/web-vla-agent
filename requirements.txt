@@ -11,3 +11,15 @@ numpy>=1.24,<2.0
 datasets>=2.14
 pyyaml>=6.0
 tqdm>=4.65
+
+# Browser control and DOM parsing
+playwright>=1.40
+beautifulsoup4>=4.12
+lxml>=4.9
+
+# 4-bit QLoRA (Linux/Windows with CUDA)
+bitsandbytes>=0.43
+
+# Groq cloud backend (--backend groq) and .env loading
+groq>=0.9
+python-dotenv>=1.0

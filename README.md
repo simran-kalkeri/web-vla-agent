@@ -59,7 +59,7 @@ flowchart LR
 - **Multi-stage imitation learning** on Multimodal-Mind2Web:
   - *Stage 1*: single-step imitation (state to next action).
   - *Stage 2*: multi-step trajectories with ground-truth action history (teacher forcing), resumed from a Stage 1 checkpoint.
-  - *Stage 3*: RL fine-tuning is reserved in the config/CLI but not implemented.
+  - *Stage 3*: RL fine-tuning is planned (reserved in the config) but not implemented yet; the CLI accepts `--stage 1` or `--stage 2`.
 - AdamW with a cosine learning-rate schedule and linear warmup, BF16, gradient clipping, gradient accumulation, and scroll-action augmentation.
 - Vision token budget control (`image_min_pixels` / `image_max_pixels`) so 64 candidates plus the screenshot fit in a 2,048-token context.
 
@@ -196,23 +196,24 @@ cd web-vla-agent
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
 
-# 3. Install core dependencies (pinned)
+# 3. Install all runtime dependencies (pinned)
 pip install -r requirements.txt
-
-# 4. Install the remaining runtime dependencies used by the code
-pip install playwright beautifulsoup4 lxml bitsandbytes
-pip install groq python-dotenv          # only for --backend groq
 pip install sentence-transformers       # optional, for the semantic candidate ranker
 pip install pytest                      # for tests
 
-# 5. Install the browser
+# 4. Install the browser
 python -m playwright install chromium
 
-# 6. Work from the project directory (imports are relative to it)
+# 5. Work from the project directory (imports are relative to it)
 cd web_vla_agent
+
+# 6. Optional: install the package to get the vla-train / vla-eval / vla-agent commands
+pip install -e .
 ```
 
-> `pyproject.toml` also declares dependencies and the console scripts `vla-train`, `vla-eval` and `vla-agent`. It uses a flat layout with several top-level packages and no explicit package list, so `pip install -e .` may fail with setuptools' "multiple top-level packages" error. Running the modules with `python -m ...` from `web_vla_agent/` (as shown below) works without installing the package.
+> On macOS, `bitsandbytes` is not available: skip it and set `model.use_qlora: false` in the config.
+>
+> On a campus or corporate network that intercepts HTTPS (Hugging Face downloads fail with certificate errors), add `--insecure-ssl` to the training / evaluation commands or set `VLA_INSECURE_SSL=1`. Certificate checks are on by default.
 
 ### Environment variables
 
@@ -388,18 +389,17 @@ Contributions are welcome.
 
 ## Roadmap / Future Improvements
 
-- Implement **Stage 3 RL fine-tuning** (already reserved in the config and CLI; `pyproject.toml` lists an `rl` extra with Gymnasium and Stable-Baselines3).
+- Implement **Stage 3 RL fine-tuning** (reserved in the config; `pyproject.toml` lists an `rl` extra with Gymnasium and Stable-Baselines3).
 - Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
 - Publish **evaluation results** on `test_task`, `test_website` and `test_domain` against the target metrics above.
 - Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
-- Consolidate dependencies (`requirements.txt` vs `pyproject.toml`) and fix packaging so `pip install -e .` works.
 - Add CI to run the smoke tests on every push.
 
 ---
 
 ## License
 
-No license has been chosen for this project yet, so all rights are reserved by the author. Open an issue if you'd like to use it.
+Released under the [MIT License](LICENSE).
 
 ---
 

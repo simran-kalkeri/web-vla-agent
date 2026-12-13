@@ -908,25 +908,25 @@ def main():
     import os
     import sys
 
-    # ── SSL certificate bypass ───────────────────────────────
-    os.environ.setdefault("HF_HUB_DISABLE_SSL_VERIFICATION", "1")
-    os.environ.setdefault("CURL_CA_BUNDLE", "")
-    os.environ.setdefault("REQUESTS_CA_BUNDLE", "")
-    import ssl
-    ssl._create_default_https_context = ssl._create_unverified_context
-    import urllib3
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
     parser = argparse.ArgumentParser(description="VLA Web Agent Training")
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--stage", type=int, default=1, choices=[1, 2, 3])
+    parser.add_argument("--stage", type=int, default=1, choices=[1, 2],
+                        help="1 = single-step imitation, 2 = multi-step trajectories "
+                             "(Stage 3 RL is planned but not implemented yet)")
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Limit training samples (None = full dataset)")
     parser.add_argument("--checkpoint", type=str, default=None,
                         help="Path to prior stage checkpoint to resume from "
                              "(e.g. checkpoints_v12/stage1_epoch5 for Stage 2)")
+    parser.add_argument("--insecure-ssl", action="store_true",
+                        help="Skip HTTPS certificate checks (only for networks that "
+                             "intercept TLS; also VLA_INSECURE_SSL=1)")
     args = parser.parse_args()
+
+    from utils.net import disable_ssl_verification, insecure_ssl_requested
+    if insecure_ssl_requested(args.insecure_ssl):
+        disable_ssl_verification()
 
     # Setup
     config = load_config(args.config)

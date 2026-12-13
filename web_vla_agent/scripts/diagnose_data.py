@@ -1,24 +1,23 @@
 """
 Diagnose Mind2Web dataset loading — prints actual data structure.
 
-Run:
-    cd /home/hashira/genai/vla/web-vla-agent/web_vla_agent
+Run (from the web_vla_agent/ directory):
     python scripts/diagnose_data.py
+
+On a network that intercepts HTTPS, set VLA_INSECURE_SSL=1 to skip
+certificate checks.
 """
 from __future__ import annotations
 
 import json
 import os
-import ssl
 import sys
 
-# SSL bypass for corporate environments
-os.environ.setdefault("HF_HUB_DISABLE_SSL_VERIFICATION", "1")
-os.environ.setdefault("CURL_CA_BUNDLE", "")
-os.environ.setdefault("REQUESTS_CA_BUNDLE", "")
-ssl._create_default_https_context = ssl._create_unverified_context
-import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from utils.net import disable_ssl_verification, insecure_ssl_requested  # noqa: E402
+
+if insecure_ssl_requested():
+    disable_ssl_verification()
 
 
 def main():

@@ -358,22 +358,20 @@ def main():
     import argparse
     import os
 
-    # SSL certificate bypass (matching train_supervised.py)
-    os.environ.setdefault("HF_HUB_DISABLE_SSL_VERIFICATION", "1")
-    os.environ.setdefault("CURL_CA_BUNDLE", "")
-    os.environ.setdefault("REQUESTS_CA_BUNDLE", "")
-    import ssl
-    ssl._create_default_https_context = ssl._create_unverified_context
-    import urllib3
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
     parser = argparse.ArgumentParser(description="VLA Web Agent Evaluation")
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--split", type=str, default="test_task")
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--max-samples", type=int, default=None)
+    parser.add_argument("--insecure-ssl", action="store_true",
+                        help="Skip HTTPS certificate checks (only for networks that "
+                             "intercept TLS; also VLA_INSECURE_SSL=1)")
     args = parser.parse_args()
+
+    from utils.net import disable_ssl_verification, insecure_ssl_requested
+    if insecure_ssl_requested(args.insecure_ssl):
+        disable_ssl_verification()
 
     from utils.config import load_config
     from utils.logging import get_logger

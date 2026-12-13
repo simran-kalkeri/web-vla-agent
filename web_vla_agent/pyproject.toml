@@ -33,6 +33,7 @@ dependencies = [
     # Config & Utils
     "pyyaml>=6.0",
     "tqdm>=4.65",
+    "python-dotenv>=1.0",
 
     # Tracking
     "wandb>=0.16",
@@ -41,11 +42,20 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7.4", "ruff>=0.1", "pytest-asyncio"]
 rl = ["gymnasium>=0.29", "stable-baselines3>=2.1"]
+qlora = ["bitsandbytes>=0.43"]
+groq = ["groq>=0.9"]
 
 [project.scripts]
 vla-train = "training.train_supervised:main"
 vla-eval = "evaluation.evaluate:main"
 vla-agent = "inference.run_agent:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+packages = [
+    "data", "environment", "evaluation", "inference",
+    "memory", "models", "training", "utils",
+]
 
 [tool.ruff]
 line-length = 100
