@@ -20,7 +20,7 @@ REPO = JOB.get("repo", "https://github.com/simran-kalkeri/web-vla-agent.git")
 REF = JOB.get("ref", "main")
 COMMANDS = JOB.get("commands", [])
 OUT = "/kaggle/working/out"
-SRC = "/kaggle/working/src"
+SRC = "/kaggle/tmp/src"   # outside /kaggle/working so it is not downloaded
 
 
 def sh(cmd, cwd=None, log=None, check=True):

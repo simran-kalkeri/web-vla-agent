@@ -81,7 +81,7 @@ def push(job: str, ref: str, commands: list[str], playwright: bool, kdir: Path) 
     kdir.mkdir(parents=True)
     spec = {"ref": ref, "commands": commands, "playwright": playwright}
     entry = (HERE / "kernel_entry.py").read_text(encoding="utf-8")
-    (kdir / "run.py").write_text(f"JOB = {json.dumps(spec)}\n" + entry, encoding="utf-8")
+    (kdir / "run.py").write_text(f"JOB = {spec!r}\n" + entry, encoding="utf-8")
     (kdir / "kernel-metadata.json").write_text(json.dumps({
         "id": kernel_id, "title": slug, "code_file": "run.py",
         "language": "python", "kernel_type": "script",

@@ -162,7 +162,9 @@ class VLAModel:
         use_qlora = getattr(self.config.model, "use_qlora", False)
         if use_qlora:
             from peft import prepare_model_for_kbit_training
-            self.model = prepare_model_for_kbit_training(self.model)
+            self.model = prepare_model_for_kbit_training(
+                self.model, gradient_checkpointing_kwargs={"use_reentrant": False},
+            )
             logger.info("Model prepared for QLoRA k-bit training")
 
         # Exact module names: language-model projections plus (optionally)
@@ -343,6 +345,10 @@ class VLAModel:
                     pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
                     eos_token_id=self.tokenizer.eos_token_id,
                     output_scores=return_log_probs,
+                    # raw logits: `scores` are post-processed (top-k/top-p
+                    # masking from the model's generation config), which makes
+                    # the chosen token's log-prob 0.0 and confidence useless.
+                    output_logits=return_log_probs,
                     return_dict_in_generate=return_log_probs,
                     use_cache=True,
                 )
@@ -360,7 +366,7 @@ class VLAModel:
             # Extract log-probs iteratively — process one score tensor at a time
             # so we never hold the full 256×vocab_size block in memory at once.
             log_probs: List[float] = []
-            scores_tuple = outputs.scores
+            scores_tuple = getattr(outputs, "logits", None) or outputs.scores
             del outputs  # release sequences + past_key_values NOW
 
             for i, score in enumerate(scores_tuple):
@@ -610,7 +616,9 @@ class VLAModel:
         from peft import PeftModel
         if trainable and getattr(self.config.model, "use_qlora", False):
             from peft import prepare_model_for_kbit_training
-            self.model = prepare_model_for_kbit_training(self.model)
+            self.model = prepare_model_for_kbit_training(
+                self.model, gradient_checkpointing_kwargs={"use_reentrant": False},
+            )
         self.model = PeftModel.from_pretrained(self.model, path, is_trainable=trainable)
         logger.info(f"LoRA adapters loaded from {path} (trainable={trainable})")
         if trainable:
