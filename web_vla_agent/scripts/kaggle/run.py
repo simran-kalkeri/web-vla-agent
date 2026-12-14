@@ -5,8 +5,8 @@ Pushes a private Kaggle kernel that clones this repo at --ref, installs it
 and runs the given commands from web_vla_agent/, then waits and downloads
 /kaggle/working/out into --dest.
 
-Requires the Kaggle CLI (`pip install kaggle`) and an API token in
-~/.kaggle/kaggle.json. Your Kaggle account needs a verified phone number
+Requires the Kaggle CLI (`pip install kaggle`, >= 1.8) and an API token
+in ~/.kaggle/access_token (or a legacy ~/.kaggle/kaggle.json). Your Kaggle account needs a verified phone number
 for GPU and internet access.
 
 Examples (run from web_vla_agent/):
@@ -52,12 +52,25 @@ def kaggle(*args, check=True) -> subprocess.CompletedProcess:
 
 
 def username() -> str:
+    """Kaggle username, from KAGGLE_USERNAME, a legacy kaggle.json, or the CLI."""
     if os.environ.get("KAGGLE_USERNAME"):
         return os.environ["KAGGLE_USERNAME"]
-    cfg = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle")) / "kaggle.json"
-    if not cfg.exists():
-        raise SystemExit(f"No Kaggle token at {cfg}. Create one at kaggle.com > Settings > API.")
-    return json.loads(cfg.read_text())["username"]
+    cfg_dir = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle"))
+    legacy = cfg_dir / "kaggle.json"
+    if legacy.exists():
+        return json.loads(legacy.read_text())["username"]
+    # New-style API tokens (~/.kaggle/access_token or KAGGLE_API_TOKEN):
+    # the CLI resolves the account itself.
+    out = kaggle("config", "view", check=False).stdout
+    for line in out.splitlines():
+        key, _, value = line.strip().lstrip("- ").partition(":")
+        if key.strip() == "username" and value.strip() not in ("", "None"):
+            return value.strip()
+    raise SystemExit(
+        "Could not find your Kaggle username. Save an API token "
+        "(kaggle.com > Settings > API Tokens) to ~/.kaggle/access_token, "
+        "or set KAGGLE_USERNAME."
+    )
 
 
 def push(job: str, ref: str, commands: list[str], playwright: bool, kdir: Path) -> str:
