@@ -1,14 +1,34 @@
-/* Web VLA Agent project site: demo, recorded run, charts. No dependencies. */
+/* Web VLA Agent project site: confidence strip, stage tabs, recorded run, charts.
+   No dependencies. All numbers come from assets/data.js, which
+   web_vla_agent/scripts/build_site_data.py builds from results/table1. */
 (function () {
   "use strict";
   var D = window.VLA_DATA;
-  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var NS = "http://www.w3.org/2000/svg";
+  var root = document.documentElement;
+  var fmt = new Intl.NumberFormat("en-US");
+  var pct = function (v) { return v.toFixed(1) + "%"; };
+
+  /* ---------------- URL state ---------------- */
+  var params = new URLSearchParams(location.search);
+  var state = {
+    model: params.get("model") === "zeroshot" ? "zeroshot" : "finetuned",
+    act: Math.min(100, Math.max(5, Math.round((+params.get("act") || 50) / 5) * 5)),
+    shot: params.get("shot") === "noimg" ? "noimg" : "img"
+  };
+  function syncURL() {
+    var p = new URLSearchParams();
+    if (state.model !== "finetuned") p.set("model", state.model);
+    if (state.act !== 50) p.set("act", state.act);
+    if (state.shot !== "img") p.set("shot", state.shot);
+    var q = p.toString();
+    history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash);
+  }
 
   /* ---------------- theme ---------------- */
-  var root = document.documentElement, themeBtn = $("#theme");
+  var themeBtn = $("#theme");
   function isDark() {
     var t = root.getAttribute("data-theme");
     return t ? t === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -21,102 +41,11 @@
     root.setAttribute("data-theme", next);
     localStorage.setItem("vla-theme", next);
     syncThemeLabel();
-    drawCharts();
+    drawAll();
   });
   syncThemeLabel();
 
-  /* ---------------- hero demo ---------------- */
-  var TASKS = [
-    { text: "Search for machine learning books", pick: 2, action: "TYPE", value: "machine learning", conf: 0.94,
-      effect: function () { var f = $("#field"); f.textContent = "machine learning"; f.classList.add("filled"); return f; } },
-    { text: "Add the second book to the cart", pick: 6, action: "CLICK", conf: 0.88,
-      effect: function () { var c = $("#cartn"); c.textContent = "1"; return c.parentNode; } },
-    { text: "Sort the books by price", pick: 4, action: "SELECT", value: "Price: low to high", conf: 0.81,
-      effect: function () { var s = $("#sortv"); s.textContent = "Price: low to high"; return s; } }
-  ];
-  var page = $("#page"), status = $("#status"), jsonEl = $("#json"), conf = $("#conf"), meter = $("#meter"), confText = $("#conftext");
-  var runId = 0;
-
-  function resetPage() {
-    page.classList.remove("tagged");
-    $$(".cand", page).forEach(function (c) { c.classList.remove("dim", "pick"); });
-    var f = $("#field"); f.textContent = "Search books"; f.classList.remove("filled");
-    $("#cartn").textContent = "0";
-    $("#sortv").textContent = "Most popular";
-    jsonEl.innerHTML = ""; conf.hidden = true; meter.style.width = "0";
-  }
-  function jsonHTML(t, upto) {
-    var parts = ['{"action": "' + t.action + '", "candidate": ' + t.pick];
-    if (t.value) parts.push(', "value": "' + t.value + '"');
-    var s = parts.join("") + "}";
-    s = s.slice(0, upto == null ? s.length : upto);
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
-            .replace(/"(action|candidate|value)"/g, '<span class="k">"$1"</span>');
-  }
-  function jsonLen(t) { return ('{"action": "' + t.action + '", "candidate": ' + t.pick + (t.value ? ', "value": "' + t.value + '"' : "") + "}").length; }
-
-  function run(i) {
-    var id = ++runId, t = TASKS[i];
-    var later = function (ms, fn) { setTimeout(function () { if (id === runId) fn(); }, reduce ? 0 : ms); };
-    resetPage();
-    status.textContent = "Reading the page and numbering its elements";
-    later(350, function () { page.classList.add("tagged"); });
-    later(1100, function () { status.textContent = "Choosing 1 of 9 elements for: " + t.text; });
-    later(1900, function () {
-      $$(".cand", page).forEach(function (c) {
-        if (+c.getAttribute("data-n") === t.pick) c.classList.add("pick"); else c.classList.add("dim");
-      });
-      var n = jsonLen(t), k = 0;
-      (function type() {
-        if (id !== runId) return;
-        k = reduce ? n : Math.min(n, k + 3);
-        jsonEl.innerHTML = jsonHTML(t, k);
-        if (k < n) setTimeout(type, 18); else done();
-      })();
-    });
-    function done() {
-      conf.hidden = false;
-      confText.textContent = "confidence " + t.conf.toFixed(2) + " (illustrative)";
-      later(60, function () { meter.style.width = Math.round(t.conf * 100) + "%"; });
-      later(650, function () {
-        var el = t.effect();
-        if (!reduce) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
-        status.textContent = "Done. The browser carried out the action.";
-      });
-    }
-  }
-  $$(".tasks button").forEach(function (b) {
-    b.addEventListener("click", function () {
-      $$(".tasks button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
-      run(+b.getAttribute("data-task"));
-    });
-  });
-  run(0);
-
-  /* ---------------- recorded run ---------------- */
-  var SHOTS = [
-    { alt: "Wikipedia main page before the agent acts", cap: "Step 0 of 3. The agent starts on Wikipedia's main page." },
-    { alt: "Wikipedia main page with Machine Learning typed into the search box", cap: "Step 1 of 3. TYPE into element 47, the search box: \"Machine Learning\"." },
-    { alt: "Search box now reads Machine learning after picking the suggestion", cap: "Step 2 of 3. CLICK element 52, the matching search suggestion." },
-    { alt: "The Machine learning article on Wikipedia", cap: "Step 3 of 3. CLICK element 41: the Machine learning article is open." }
-  ];
-  var runBtns = $$("#runsteps button"), shotImg = $("#shotimg"), shotCap = $("#shotcap"), cur = 0;
-  function show(i) {
-    cur = i;
-    runBtns.forEach(function (b, j) { if (j === i) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
-    shotImg.src = "assets/run/step" + i + ".png"; shotImg.alt = SHOTS[i].alt; shotCap.textContent = SHOTS[i].cap;
-  }
-  runBtns.forEach(function (b, i) {
-    b.addEventListener("click", function () { show(i); });
-    b.addEventListener("keydown", function (e) {
-      var j = e.key === "ArrowDown" || e.key === "ArrowRight" ? Math.min(3, i + 1)
-            : e.key === "ArrowUp" || e.key === "ArrowLeft" ? Math.max(0, i - 1) : -1;
-      if (j >= 0) { e.preventDefault(); show(j); runBtns[j].focus(); }
-    });
-  });
-  for (var p = 1; p < 4; p++) { var im = new Image(); im.src = "assets/run/step" + p + ".png"; }
-
-  /* ---------------- chart helpers ---------------- */
+  /* ---------------- helpers ---------------- */
   var tip = $("#tip");
   function css(v) { return getComputedStyle(root).getPropertyValue(v).trim(); }
   function el(name, attrs, parent) {
@@ -134,10 +63,133 @@
     var r = host.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
     var left = r.left + window.scrollX + x + 14, top = r.top + window.scrollY + y - th - 10;
     if (left + tw > window.scrollX + document.documentElement.clientWidth - 8) left = r.left + window.scrollX + x - tw - 14;
-    if (top < window.scrollY + 8) top = r.top + window.scrollY + y + 14;
+    if (top < window.scrollY + 8) top = r.top + window.scrollY + y + 18;
     tip.style.left = left + "px"; tip.style.top = top + "px";
   }
   function hideTip() { tip.classList.remove("on"); }
+
+  /* ---------------- the confidence strip ---------------- */
+  var strip = $("#strip"), slider = $("#act"), cells = [], layout = null;
+
+  function drawStrip() {
+    var steps = D.steps[state.model], n = steps.length;
+    var W = Math.max(280, strip.clientWidth);
+    var gap = 2, cell = W < 480 ? 7 : W < 800 ? 9 : 10;
+    var cols = Math.floor((W + gap) / (cell + gap));
+    var rows = Math.ceil(n / cols);
+    var H = rows * (cell + gap) - gap;
+    strip.innerHTML = "";
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img",
+      "aria-label": n + " test steps sorted by confidence; the readout above gives the numbers for the chosen cut." }, strip);
+    var on = css("--blue"), off = css("--miss");
+    var x0 = Math.floor((W - (cols * (cell + gap) - gap)) / 2);
+    cells = steps.map(function (s, i) {
+      var c = i % cols, r = Math.floor(i / cols);
+      return el("rect", { x: x0 + c * (cell + gap), y: r * (cell + gap), width: cell, height: cell, rx: 1.5,
+        fill: s[1] ? on : off }, svg);
+    });
+    layout = { cols: cols, cell: cell, gap: gap, x0: x0, n: n, W: W, rows: rows,
+               cut: el("path", { fill: "none", stroke: css("--ink"), "stroke-width": 2, "stroke-linejoin": "round" }, svg) };
+    updateStrip();
+  }
+
+  function updateStrip() {
+    var steps = D.steps[state.model], n = steps.length;
+    var k = Math.max(1, Math.round(n * state.act / 100));
+    var right = 0, rightAll = 0;
+    for (var i = 0; i < n; i++) {
+      if (steps[i][1]) { rightAll++; if (i < k) right++; }
+      if (cells[i]) cells[i].setAttribute("opacity", i < k ? 1 : 0.32);
+    }
+    var back = n - k, backRight = rightAll - right;
+    if (layout) {                                   // a stepped line between acted-on and handed-back
+      var p = layout.cell + layout.gap, h = layout.gap / 2, L0 = layout.x0 - h, R0 = layout.x0 + layout.cols * p - h;
+      var r = Math.floor(k / layout.cols), c = k % layout.cols, d = "";
+      if (k < n) {
+        d = c === 0 ? "M" + L0 + "," + (r * p - h) + "H" + R0
+          : "M" + L0 + "," + ((r + 1) * p - h) + "H" + (layout.x0 + c * p - h) + "V" + (r * p - h) + "H" + R0;
+      }
+      layout.cut.setAttribute("d", d);
+    }
+    $("#actout").textContent = state.act + "%";
+    $("#r-acc").textContent = pct(100 * right / k);
+    $("#r-acc-s").textContent = "of " + fmt.format(k) + " steps it acts on";
+    $("#r-conf").textContent = "≥ " + steps[k - 1][0].toFixed(3);
+    $("#r-back").textContent = fmt.format(back);
+    $("#r-back-s").textContent = back ? "steps, " + Math.round(100 * backRight / back) + "% of them right" : "none: it acts on every step";
+    slider.setAttribute("aria-valuetext", state.act + "% of steps, " + pct(100 * right / k) + " right");
+  }
+
+  strip.addEventListener("mousemove", function (e) {
+    if (!layout) return;
+    var svg = strip.firstChild, r = svg.getBoundingClientRect(), s = layout.W / r.width;
+    var mx = (e.clientX - r.left) * s - layout.x0, my = (e.clientY - r.top) * s, p = layout.cell + layout.gap;
+    var c = Math.floor(mx / p), row = Math.floor(my / p), i = row * layout.cols + c;
+    if (c < 0 || c >= layout.cols || i < 0 || i >= layout.n) { hideTip(); return; }
+    var st = D.steps[state.model][i], k = Math.round(layout.n * state.act / 100);
+    showTip("<b>Rank " + fmt.format(i + 1) + " of " + fmt.format(layout.n) + "</b><br>Confidence " + st[0].toFixed(4) +
+      "<br>" + (st[1] ? "Fully correct" : "Wrong") + ", " + (i < k ? "acted on" : "handed back"),
+      (c * p + layout.x0 + layout.cell / 2) / s, (row * p) / s, strip);
+  });
+  strip.addEventListener("mouseleave", hideTip);
+
+  slider.value = state.act;
+  slider.addEventListener("input", function () { state.act = +slider.value; updateStrip(); syncURL(); });
+  $$("[data-model]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.model = b.getAttribute("data-model");
+      $$("[data-model]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      drawStrip(); syncURL();
+    });
+    b.setAttribute("aria-pressed", String(b.getAttribute("data-model") === state.model));
+  });
+
+  /* ---------------- stage tabs ---------------- */
+  var tabs = $$('[role="tab"]');
+  function selectTab(t, focus) {
+    tabs.forEach(function (x) {
+      var on = x === t;
+      x.setAttribute("aria-selected", String(on));
+      x.tabIndex = on ? 0 : -1;
+      $("#" + x.getAttribute("aria-controls")).hidden = !on;
+    });
+    if (focus) t.focus();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener("click", function () { selectTab(t); });
+    t.addEventListener("keydown", function (e) {
+      var j = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (j === undefined) return;
+      e.preventDefault();
+      selectTab(tabs[(j + tabs.length) % tabs.length], true);
+    });
+  });
+
+  /* ---------------- recorded run ---------------- */
+  var SHOTS = [
+    { alt: "Wikipedia main page before the agent acts", cap: "Step 0 of 3. The agent starts on Wikipedia’s main page." },
+    { alt: "Wikipedia main page with Machine Learning typed into the search box", cap: "Step 1 of 3. TYPE into element 47, the search box: “Machine Learning”." },
+    { alt: "Search box now reads Machine learning after picking the suggestion", cap: "Step 2 of 3. CLICK element 52, the matching search suggestion." },
+    { alt: "The Machine learning article on Wikipedia", cap: "Step 3 of 3. CLICK element 41: the Machine learning article is open." }
+  ];
+  var runBtns = $$("#runsteps button"), shotImg = $("#shotimg"), shotCap = $("#shotcap");
+  function show(i) {
+    runBtns.forEach(function (b, j) { if (j === i) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
+    shotImg.src = "assets/run/step" + i + ".png"; shotImg.alt = SHOTS[i].alt; shotCap.textContent = SHOTS[i].cap;
+  }
+  runBtns.forEach(function (b, i) {
+    b.addEventListener("click", function () { show(i); });
+    b.addEventListener("keydown", function (e) {
+      var j = e.key === "ArrowDown" || e.key === "ArrowRight" ? Math.min(3, i + 1)
+            : e.key === "ArrowUp" || e.key === "ArrowLeft" ? Math.max(0, i - 1) : -1;
+      if (j >= 0) { e.preventDefault(); show(j); runBtns[j].focus(); }
+    });
+  });
+
+  /* ---------------- results ---------------- */
+  var SPLITS = [["test_task", "Cross-Task"], ["test_website", "Cross-Website"], ["test_domain", "Cross-Domain"]];
+  var MODELS = [["zeroshot", "Zero-shot", "--orange"], ["finetuned", "Fine-tuned", "--blue"]];
+
   function barPath(x0, y, w, h) {          // square at the baseline, 4px rounded data end
     var r = Math.min(4, w, h / 2);
     if (w <= 0) return "";
@@ -145,11 +197,6 @@
            "v" + (h - 2 * r) + "a" + r + "," + r + " 0 0 1 " + (-r) + "," + r + "h" + (-(w - r)) + "z";
   }
 
-  var SPLITS = [["test_task", "Cross-Task"], ["test_website", "Cross-Website"], ["test_domain", "Cross-Domain"]];
-  var MODELS = [["zeroshot", "Zero-shot", "--orange"], ["finetuned", "Fine-tuned", "--blue"]];
-  var imgMode = "img";
-
-  /* grouped horizontal bars: step success per split */
   function drawBars() {
     var host = $("#bars"); host.innerHTML = "";
     var W = Math.max(300, host.clientWidth), labW = W < 420 ? 96 : 112, padR = 44;
@@ -158,22 +205,22 @@
     var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img",
       "aria-label": "Step success by split, zero-shot versus fine-tuned. Values are also in the table view." }, host);
     var x = function (v) { return labW + (W - labW - padR) * v / 100; };
-    var plotB = H - 22, g = el("g", { "class": "grid" }, svg), ax = el("g", { "class": "axis" }, svg);
+    var plotB = H - 22, g = el("g", { "class": "grid" }, svg);
     [0, 25, 50, 75, 100].forEach(function (v) {
       el("line", { x1: x(v), x2: x(v), y1: 0, y2: plotB }, g);
-      text(ax, x(v), H - 6, v + "%", "tick", "middle");
+      text(svg, x(v), H - 6, v + "%", "tick", "middle");
     });
     SPLITS.forEach(function (s, i) {
       var gy = top + i * (2 * bh + gap + groupGap);
       text(svg, 0, gy + bh + gap / 2 + 4, s[1], "rowlab");
       MODELS.forEach(function (m, j) {
-        var d = D.results[m[0] + "_" + imgMode + "_" + s[0]], y = gy + j * (bh + gap);
+        var d = D.results[m[0] + "_" + state.shot + "_" + s[0]], y = gy + j * (bh + gap);
         el("path", { d: barPath(x(0), y, x(d.step) - x(0), bh), fill: css(m[2]) }, svg);
         text(svg, x(d.step) + 6, y + bh / 2 + 4.5, d.step.toFixed(1), "val");
         var hit = el("rect", { x: labW, y: y - gap / 2, width: W - labW, height: bh + gap, "class": "hit", tabindex: 0,
           "aria-label": s[1] + ", " + m[1] + ": step success " + d.step + "%, element " + d.element + "%" }, svg);
         var html = '<b><span class="sw" style="background:' + css(m[2]) + '"></span>' + m[1] + ", " + s[1] + "</b><br>Step success " +
-                   d.step.toFixed(1) + "%<br>Element " + d.element.toFixed(1) + "%, action type " + d.action.toFixed(1) + "%";
+                   pct(d.step) + "<br>Element " + pct(d.element) + ", action type " + pct(d.action);
         var on = function () { showTip(html, x(d.step), y, host); };
         hit.addEventListener("mouseenter", on); hit.addEventListener("focus", on);
         hit.addEventListener("mouseleave", hideTip); hit.addEventListener("blur", hideTip);
@@ -181,125 +228,30 @@
     });
   }
 
-  /* line chart with crosshair; series = [{name, color, pts:[[x,y]...], label}] */
-  function lineChart(host, o) {
-    host.innerHTML = "";
-    var W = Math.max(300, host.clientWidth), H = o.height || 260, L = 40, R = o.padR || 92, T = 12, B = 30;
-    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", tabindex: 0, "aria-label": o.aria }, host);
-    var x = function (v) { return L + (W - L - R) * (v - o.x0) / (o.x1 - o.x0); };
-    var y = function (v) { return T + (H - T - B) * (1 - (v - o.y0) / (o.y1 - o.y0)); };
-    var g = el("g", { "class": "grid" }, svg), ax = el("g", { "class": "axis" }, svg);
-    o.yTicks.forEach(function (v) { el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v) }, g); text(ax, L - 8, y(v) + 4, o.yFmt(v), "tick", "end"); });
-    o.xTicks.forEach(function (v) { text(ax, x(v), H - 8, o.xFmt(v), "tick", "middle"); });
-    if (o.marks) o.marks(svg, x, y, T, H - B);
-    o.series.forEach(function (s) {
-      (s.segments || [s.pts]).forEach(function (pts) {
-        el("polyline", { points: pts.map(function (p) { return x(p[0]) + "," + y(p[1]); }).join(" "), fill: "none",
-          stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
-      });
-      if (s.label) {
-        var last = s.pts[s.pts.length - 1];
-        el("circle", { cx: x(last[0]), cy: y(last[1]), r: 4.5, fill: s.color, stroke: css("--page"), "stroke-width": 2 }, svg);
-        text(svg, x(last[0]) + 9, y(last[1]) + 4, s.label, "endlab");
-      }
-    });
-    if (o.annotate) o.annotate(svg, x, y);
-    var cross = el("line", { "class": "cross", x1: 0, x2: 0, y1: T, y2: H - B, opacity: 0 }, svg);
-    var dots = o.series.map(function (s) { return el("circle", { r: 4.5, fill: s.color, stroke: css("--page"), "stroke-width": 2, opacity: 0 }, svg); });
-    var xs = o.series[0].pts.map(function (p) { return p[0]; }), idx = xs.length - 1;
-    function at(i) {
-      idx = Math.max(0, Math.min(xs.length - 1, i));
-      var px = x(xs[idx]);
-      cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
-      var ys = [];
-      o.series.forEach(function (s, k) {
-        var p = s.pts[idx]; dots[k].setAttribute("cx", px); dots[k].setAttribute("cy", y(p[1])); dots[k].setAttribute("opacity", 1);
-        ys.push(y(p[1]));
-      });
-      showTip(o.tip(idx), px, Math.min.apply(null, ys), host);
+  function drawCalib() {
+    function avg(tag, key) {
+      return SPLITS.reduce(function (a, s) { return a + D.results[tag + "_" + state.shot + "_" + s[0]][key]; }, 0) / 3;
     }
-    function off() { cross.setAttribute("opacity", 0); dots.forEach(function (d) { d.setAttribute("opacity", 0); }); hideTip(); }
-    var hit = el("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" }, svg);
-    hit.addEventListener("mousemove", function (e) {
-      var r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, best = 0;
-      xs.forEach(function (v, i) { if (Math.abs(x(v) - mx) < Math.abs(x(xs[best]) - mx)) best = i; });
-      at(best);
-    });
-    hit.addEventListener("mouseleave", off);
-    svg.addEventListener("focus", function () { at(idx); });
-    svg.addEventListener("blur", off);
-    svg.addEventListener("keydown", function (e) {
-      if (e.key === "ArrowRight") { e.preventDefault(); at(idx + (o.keyStep || 1)); }
-      if (e.key === "ArrowLeft") { e.preventDefault(); at(idx - (o.keyStep || 1)); }
-    });
-  }
-
-  function drawCoverage() {
-    var z = D.coverage["zeroshot_" + imgMode], f = D.coverage["finetuned_" + imgMode];
-    lineChart($("#coverage"), {
-      x0: 5, x1: 100, y0: 0, y1: 100, height: 268,
-      yTicks: [0, 25, 50, 75, 100], yFmt: function (v) { return v + "%"; },
-      xTicks: [5, 25, 50, 75, 100], xFmt: function (v) { return v === 5 ? "top 5%" : v === 100 ? "all" : v + "%"; },
-      aria: "Share of steps fully correct, keeping only the most confident ones. Use the arrow keys to read values.",
-      series: [
-        { name: "Fine-tuned", color: css("--blue"), pts: f, label: "Fine-tuned" },
-        { name: "Zero-shot", color: css("--orange"), pts: z, label: "Zero-shot" }
-      ],
-      annotate: function (svg, x, y) {
-        var p = f[3];                                   // the 20% point
-        el("circle", { cx: x(p[0]), cy: y(p[1]), r: 4.5, fill: css("--blue"), stroke: css("--page"), "stroke-width": 2 }, svg);
-        var narrow = svg.viewBox.baseVal.width < 520;   // two lines, set lower, on phones
-        var ly = y(p[1]) + (narrow ? 66 : 46);         // below the line, joined by a leader
-        el("line", { x1: x(p[0]), x2: x(p[0]), y1: y(p[1]) + 7, y2: ly - 13, stroke: css("--ink-2"), "stroke-width": 1 }, svg);
-        var msg = p[1].toFixed(1) + "% right on its most confident 20%";
-        if (narrow) {
-          text(svg, x(5), ly, p[1].toFixed(1) + "% right on its", "endlab");
-          text(svg, x(5), ly + 16, "most confident 20%", "endlab");
-        } else {
-          text(svg, x(p[0]) - 4, ly, msg, "endlab");
-        }
-      },
-      tip: function (i) {
-        return "<b>Most confident " + f[i][0] + "% of steps</b><br>" +
-          '<span class="sw" style="background:' + css("--blue") + '"></span>Fine-tuned ' + f[i][1].toFixed(1) + "% right<br>" +
-          '<span class="sw" style="background:' + css("--orange") + '"></span>Zero-shot ' + z[i][1].toFixed(1) + "% right";
-      }
-    });
-  }
-
-  function drawLoss() {
-    var pts = D.loss.map(function (r) { return [r[0], r[2]]; });
-    var e1 = D.loss.filter(function (r) { return r[1] === 1; }).map(function (r) { return [r[0], r[2]]; });
-    var e2 = D.loss.filter(function (r) { return r[1] === 2; }).map(function (r) { return [r[0], r[2]]; });
-    lineChart($("#loss"), {
-      x0: 1, x1: pts[pts.length - 1][0], y0: 0, y1: 1.8, height: 240, padR: 20, keyStep: 5,
-      yTicks: [0, 0.5, 1, 1.5], yFmt: function (v) { return v.toFixed(1); },
-      xTicks: [1, 100, 200, 300, 400], xFmt: function (v) { return v === 1 ? "update 1" : String(v); },
-      aria: "Training loss, running average within each epoch, across 487 optimizer updates. Use the arrow keys to read values.",
-      series: [{ name: "Loss", color: css("--blue"), pts: pts, segments: [e1, e2] }],
-      marks: function (svg, x, y, top, bottom) {
-        var bx = x(e2[0][0]);
-        el("line", { x1: bx, x2: bx, y1: top, y2: bottom, stroke: css("--rule-strong"), "stroke-width": 1 }, svg);
-        text(svg, bx + 6, top + 12, "Epoch 2 starts", "tick");
-      },
-      annotate: function (svg, x, y) {
-        [e1[e1.length - 1], e2[e2.length - 1]].forEach(function (p, i) {
-          el("circle", { cx: x(p[0]), cy: y(p[1]), r: 4.5, fill: css("--blue"), stroke: css("--page"), "stroke-width": 2 }, svg);
-          text(svg, x(p[0]) - 6, y(p[1]) - 10, "epoch " + (i + 1) + ": " + p[1].toFixed(2), "endlab", "end");
-        });
-      },
-      tip: function (i) {
-        var r = D.loss[i];
-        return "<b>Update " + r[0] + ", epoch " + r[1] + "</b><br>Running loss " + r[2].toFixed(3);
-      }
-    });
+    var top20 = function (tag) { return D.coverage[tag + "_" + state.shot][3][1]; };   // the 20% point
+    var rows = [
+      { name: "Tells right from wrong (AUROC)", was: avg("zeroshot", "auroc").toFixed(2), now: avg("finetuned", "auroc").toFixed(2),
+        what: "Chance a right answer gets a higher confidence than a wrong one. 0.5 is a coin toss, 1.0 is perfect." },
+      { name: "Right on its most confident 20%", was: pct(top20("zeroshot")), now: pct(top20("finetuned")),
+        what: "Accuracy on the fifth of steps it was surest about, pooled over the three splits." },
+      { name: "Calibration error (ECE)", was: avg("zeroshot", "ece").toFixed(2), now: avg("finetuned", "ece").toFixed(2),
+        what: "Gap between how sure it is and how often it’s right; lower is better. It is still overconfident." }
+    ];
+    $("#calib").innerHTML = rows.map(function (r) {
+      return '<div class="row"><span class="name">' + r.name + '</span><span class="nums"><span class="was">' + r.was +
+        '</span> to <b>' + r.now + '</b></span><span class="what">' + r.what + "</span></div>";
+    }).join("");
   }
 
   function fillTable() {
     var rows = [];
     MODELS.forEach(function (m) {
       SPLITS.forEach(function (s) {
-        var d = D.results[m[0] + "_" + imgMode + "_" + s[0]];
+        var d = D.results[m[0] + "_" + state.shot + "_" + s[0]];
         rows.push("<tr><td>" + m[1] + "</td><td>" + s[1] + "</td><td>" + d.element.toFixed(1) + "</td><td>" + d.action.toFixed(1) +
           "</td><td>" + d.step.toFixed(1) + "</td><td>" + d.recall.toFixed(1) + "</td><td>" + d.ece.toFixed(2) + "</td><td>" + d.auroc.toFixed(2) + "</td></tr>");
       });
@@ -307,13 +259,12 @@
     $("#tbody").innerHTML = rows.join("");
   }
 
-  function drawCharts() { drawBars(); drawCoverage(); drawLoss(); fillTable(); }
-
-  $$(".seg button").forEach(function (b) {
+  $$("[data-img]").forEach(function (b) {
+    b.setAttribute("aria-pressed", String(b.getAttribute("data-img") === state.shot));
     b.addEventListener("click", function () {
-      imgMode = b.getAttribute("data-img");
-      $$(".seg button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
-      drawBars(); drawCoverage(); fillTable();
+      state.shot = b.getAttribute("data-img");
+      $$("[data-img]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      drawBars(); drawCalib(); fillTable(); syncURL();
     });
   });
   var tt = $("#tabletoggle");
@@ -324,10 +275,57 @@
     tt.textContent = open ? "Show as a table" : "Hide the table";
   });
 
-  var rz;
-  window.addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(drawCharts, 120); });
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { syncThemeLabel(); drawCharts(); });
-  drawCharts();
+  /* ---------------- training loss ---------------- */
+  function drawLoss() {
+    var host = $("#loss"); host.innerHTML = "";
+    var rowsAll = D.loss, e1 = [], e2 = [];
+    rowsAll.forEach(function (r) { (r[1] === 1 ? e1 : e2).push([r[0], r[2]]); });
+    var W = Math.max(300, host.clientWidth), H = 240, L = 40, R = 20, T = 12, B = 30;
+    var x1 = rowsAll[rowsAll.length - 1][0];
+    var x = function (v) { return L + (W - L - R) * (v - 1) / (x1 - 1); };
+    var y = function (v) { return T + (H - T - B) * (1 - v / 1.8); };
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", tabindex: 0,
+      "aria-label": "Training loss, running average within each epoch, over " + x1 + " optimizer updates. Use the arrow keys to read values." }, host);
+    var g = el("g", { "class": "grid" }, svg);
+    [0, 0.5, 1, 1.5].forEach(function (v) { el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v) }, g); text(svg, L - 8, y(v) + 4, v.toFixed(1), "tick", "end"); });
+    [1, 100, 200, 300, 400].forEach(function (v) { text(svg, x(v), H - 8, v === 1 ? "update 1" : String(v), "tick", "middle"); });
+    var bx = x(e2[0][0]);
+    el("line", { x1: bx, x2: bx, y1: T, y2: H - B, stroke: css("--rule-strong"), "stroke-width": 1 }, svg);
+    text(svg, bx + 6, T + 12, "Epoch 2 starts", "tick");
+    var blue = css("--blue");
+    [e1, e2].forEach(function (pts, i) {
+      el("polyline", { points: pts.map(function (p) { return x(p[0]) + "," + y(p[1]); }).join(" "), fill: "none",
+        stroke: blue, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+      var p = pts[pts.length - 1];
+      el("circle", { cx: x(p[0]), cy: y(p[1]), r: 4.5, fill: blue, stroke: css("--raise"), "stroke-width": 2 }, svg);
+      text(svg, x(p[0]) - 6, y(p[1]) - 10, "epoch " + (i + 1) + ": " + p[1].toFixed(2), "endlab", "end");
+    });
+    var cross = el("line", { "class": "cross", y1: T, y2: H - B, opacity: 0 }, svg);
+    var dot = el("circle", { r: 4.5, fill: blue, stroke: css("--raise"), "stroke-width": 2, opacity: 0 }, svg);
+    var idx = rowsAll.length - 1;
+    function at(i) {
+      idx = Math.max(0, Math.min(rowsAll.length - 1, i));
+      var r = rowsAll[idx], px = x(r[0]);
+      cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
+      dot.setAttribute("cx", px); dot.setAttribute("cy", y(r[2])); dot.setAttribute("opacity", 1);
+      showTip("<b>Update " + r[0] + ", epoch " + r[1] + "</b><br>Running loss " + r[2].toFixed(3), px, y(r[2]), host);
+    }
+    function off() { cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); hideTip(); }
+    var hit = el("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", function (e) {
+      var r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
+      var v = 1 + (mx - L) / (W - L - R) * (x1 - 1), best = 0, bd = Infinity;
+      rowsAll.forEach(function (row, i) { var d = Math.abs(row[0] - v); if (d < bd) { bd = d; best = i; } });
+      at(best);
+    });
+    hit.addEventListener("mouseleave", off);
+    svg.addEventListener("focus", function () { at(idx); });
+    svg.addEventListener("blur", off);
+    svg.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight") { e.preventDefault(); at(idx + 5); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); at(idx - 5); }
+    });
+  }
 
   /* ---------------- copy buttons ---------------- */
   $$(".copy").forEach(function (b) {
@@ -338,4 +336,13 @@
       }, function () { b.textContent = "Select and copy"; });
     });
   });
+
+  function drawAll() { drawStrip(); drawBars(); drawCalib(); fillTable(); drawLoss(); }
+  var rz, lastW = window.innerWidth;
+  window.addEventListener("resize", function () {
+    if (window.innerWidth === lastW) return;           // ignore mobile toolbar height changes
+    lastW = window.innerWidth; clearTimeout(rz); rz = setTimeout(drawAll, 120);
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { syncThemeLabel(); drawAll(); });
+  drawAll();
 })();

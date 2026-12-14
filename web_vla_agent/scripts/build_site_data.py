@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -19,7 +20,7 @@ SAMPLED = 500                               # steps sampled per split
 
 
 def main() -> None:
-    out = {"results": {}, "coverage": {}, "loss": [], "train": {}}
+    out = {"results": {}, "coverage": {}, "steps": {}, "loss": [], "train": {}}
     for tag in ("zeroshot", "finetuned"):
         for mode in ("img", "noimg"):
             rows = []
@@ -40,6 +41,10 @@ def main() -> None:
                         rows.append((r["log_prob"], r["full_match"]))
             # accuracy among the X% most confident evaluated steps, pooled over splits
             rows.sort(key=lambda x: -x[0])
+            if mode == "img":
+                # every evaluated step, most confident first: [confidence, fully correct]
+                # confidence = exp(mean token log-prob), as in evaluation/evaluate.py
+                out["steps"][tag] = [[round(math.exp(lp), 4), int(ok)] for lp, ok in rows]
             pts = []
             for c in range(5, 101, 5):
                 n = max(1, round(len(rows) * c / 100))

@@ -8,7 +8,7 @@ The problem it addresses: scripted browser automation breaks whenever a site cha
 
 **Headline result:** after fine-tuning on about 2,000 demonstration steps on a free Kaggle T4, step success on unseen Mind2Web tasks rises from 6.0% to 51.4%, and the model's confidence starts to separate right from wrong answers (AUROC 0.66 to 0.91). See [Results](#results).
 
-**Project site:** [simran-kalkeri.github.io/web-vla-agent](https://simran-kalkeri.github.io/web-vla-agent/) shows how one step works, a recorded run you can step through, and the results as interactive charts.
+**Project site:** [simran-kalkeri.github.io/web-vla-agent](https://simran-kalkeri.github.io/web-vla-agent/) lets you slide a confidence cut across 1,419 real test steps, walk through one agent step stage by stage, replay a recorded run, and explore the results.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -154,7 +154,7 @@ Step-by-step screenshots from multi-task runs are saved by the agent and a few a
 
 File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 
-The [project site](https://simran-kalkeri.github.io/web-vla-agent/) has the full Wikipedia run as a step-through, plus an animated example of one step.
+The [project site](https://simran-kalkeri.github.io/web-vla-agent/) has the full Wikipedia run as a step-through, and a stage-by-stage view of one step built from the real prompt and code.
 
 ---
 
