@@ -16,6 +16,7 @@ import dataclasses
 import gc
 import json
 import logging
+import math
 import os
 import time
 
@@ -41,6 +42,7 @@ class StepResult:
     latency_ms: float = 0.0
     log_prob: float = 0.0
     parse_success: bool = True
+    gt_in_candidates: bool = True
 
 
 @dataclass
@@ -53,6 +55,38 @@ class TaskResult:
     num_steps: int = 0
     total_latency_ms: float = 0.0
     failure_reason: str = ""
+
+
+def calibration_metrics(confidences: List[float], correct: List[bool], n_bins: int = 10) -> Dict[str, float]:
+    """How well the model's confidence (mean token probability) tracks correctness.
+
+    - ece: expected calibration error over equal-width bins (lower is better)
+    - auroc: chance a correct answer gets higher confidence than a wrong one
+      (0.5 = confidence is useless, 1.0 = it separates them perfectly)
+    - selective_acc@50: accuracy on the 50% of steps the model is most sure of
+    """
+    n = len(confidences)
+    if n == 0:
+        return {}
+    ece = 0.0
+    for b in range(n_bins):
+        lo, hi = b / n_bins, (b + 1) / n_bins
+        idx = [i for i, c in enumerate(confidences) if (lo < c <= hi) or (b == 0 and c == 0)]
+        if idx:
+            acc = sum(correct[i] for i in idx) / len(idx)
+            conf = sum(confidences[i] for i in idx) / len(idx)
+            ece += len(idx) / n * abs(acc - conf)
+    out = {"ece": ece, "mean_confidence": sum(confidences) / n}
+
+    pos = [c for c, y in zip(confidences, correct) if y]
+    neg = [c for c, y in zip(confidences, correct) if not y]
+    if pos and neg:
+        wins = sum((p > q) + 0.5 * (p == q) for p in pos for q in neg)
+        out["auroc"] = wins / (len(pos) * len(neg))
+
+    order = sorted(range(n), key=lambda i: -confidences[i])[: max(1, n // 2)]
+    out["selective_acc@50"] = sum(correct[i] for i in order) / len(order)
+    return out
 
 
 class VLAEvaluator:
@@ -108,6 +142,12 @@ class VLAEvaluator:
         value_correct = pred_value == gt_value if gt_value else True
 
         full_match = action_correct and candidate_correct and value_correct
+        if candidates is not None:
+            gt_in_candidates = gt_backend_node_id >= 0 and any(
+                c.get("backend_node_id", -1) == gt_backend_node_id for c in candidates
+            )
+        else:
+            gt_in_candidates = True
 
         result = StepResult(
             predicted_action=predicted,
@@ -118,6 +158,7 @@ class VLAEvaluator:
             full_match=full_match,
             latency_ms=latency_ms,
             log_prob=log_prob,
+            gt_in_candidates=gt_in_candidates,
         )
         self.step_results.append(result)
         return result
@@ -144,6 +185,7 @@ class VLAEvaluator:
         action_decoder,
         max_samples: Optional[int] = None,
         results_path: Optional[str] = None,
+        use_screenshot: bool = True,
     ) -> Dict[str, Any]:
         """
         Evaluate model on a batch of samples.
@@ -191,16 +233,16 @@ class VLAEvaluator:
                     task=sample.task,
                     candidates=sample.candidates,
                     action_history=sample.action_history,
-                    screenshot_placeholder=sample.screenshot is not None,
+                    screenshot_placeholder=use_screenshot and sample.screenshot is not None,
                     extra_context=f"Website: {sample.website}" if sample.website else "",
                 )
 
-                # Generate
+                # Generate (log-probs give the confidence used for calibration)
                 start = time.time()
                 result = model.generate(
                     messages=messages,
-                    image=sample.screenshot,
-                    return_log_probs=False,
+                    image=sample.screenshot if use_screenshot else None,
+                    return_log_probs=True,
                 )
                 latency_ms = (time.time() - start) * 1000
 
@@ -290,6 +332,13 @@ class VLAEvaluator:
             log_probs = [r.log_prob for r in valid if r.log_prob != 0]
             if log_probs:
                 metrics["mean_log_prob"] = sum(log_probs) / len(log_probs)
+
+            # Candidate recall: is the right element in the list at all?
+            # (An upper bound on element accuracy.)
+            metrics["candidate_recall"] = sum(1 for r in valid if r.gt_in_candidates) / len(valid)
+            metrics["calibration"] = calibration_metrics(
+                [math.exp(r.log_prob) for r in valid], [r.full_match for r in valid]
+            )
 
         # M1 FIX: Task-level success rate
         if self.task_results:
@@ -406,13 +455,18 @@ def main():
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--backend", type=str, default="local", choices=["local", "groq"],
-                        help="local = Qwen2-VL (+ LoRA checkpoint); groq = Groq cloud API")
+                        help="local = Qwen-VL from model.name (+ LoRA checkpoint); groq = Groq cloud API")
     parser.add_argument("--groq-model", type=str, default=None,
                         help="Override the Groq model id from the config")
     parser.add_argument("--streaming", action="store_true",
                         help="Stream the split instead of downloading all of it "
                              "(use with --max-samples)")
     parser.add_argument("--output", type=str, default="evaluation_results.json")
+    parser.add_argument("--no-screenshot", action="store_true",
+                        help="Ablation: give the model only the task and candidate list")
+    parser.add_argument("--shuffle-seed", type=int, default=None,
+                        help="Take a seeded random subset of the split instead of its "
+                             "first --max-samples rows (which come from only a few tasks)")
     parser.add_argument("--resume", type=str, default=None, metavar="JSONL",
                         help="Per-sample results file: finished samples are appended "
                              "to it and skipped when the command is run again")
@@ -468,8 +522,9 @@ def main():
     test_samples = loader.build_training_examples(
         split=args.split,
         max_samples=args.max_samples,
-        include_screenshot=True,
+        include_screenshot=not args.no_screenshot,
         streaming=args.streaming,
+        shuffle_seed=args.shuffle_seed,
     )
     log.info(f"Loaded {len(test_samples)} test samples from {args.split}")
 
@@ -485,6 +540,7 @@ def main():
         action_decoder=decoder,
         max_samples=args.max_samples,
         results_path=args.resume,
+        use_screenshot=not args.no_screenshot,
     )
 
     evaluator.print_report(metrics)
@@ -495,6 +551,8 @@ def main():
         "model": getattr(model, "model_name", config.model.name),
         "checkpoint": args.checkpoint,
         "split": args.split,
+        "screenshot": not args.no_screenshot,
+        "shuffle_seed": args.shuffle_seed,
         "max_samples": args.max_samples,
         "num_samples": len(test_samples),
     }

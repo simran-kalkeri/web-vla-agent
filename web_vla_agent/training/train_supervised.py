@@ -906,6 +906,15 @@ class VLATrainer:
 
 # ── Entry point ──────────────────────────────────────────────
 
+def _write_history(out_dir: str, result: Dict[str, Any], args, n_samples: int) -> None:
+    """Save the loss curve and run settings next to the checkpoints."""
+    import json
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    payload = {"args": vars(args), "num_samples": n_samples, **result}
+    with open(Path(out_dir) / f"stage{result.get('stage', args.stage)}_history.json", "w") as fh:
+        json.dump(payload, fh, indent=2, default=str)
+
+
 def main():
     """Main training entry point."""
     import argparse
@@ -923,6 +932,15 @@ def main():
     parser.add_argument("--checkpoint", type=str, default=None,
                         help="Path to prior stage checkpoint to resume from "
                              "(e.g. checkpoints_v12/stage1_epoch5 for Stage 2)")
+    parser.add_argument("--epochs", type=int, default=None,
+                        help="Override the epochs of the chosen stage")
+    parser.add_argument("--output-dir", type=str, default=None,
+                        help="Override training.checkpoint_dir")
+    parser.add_argument("--streaming", action="store_true",
+                        help="Stream the train split instead of downloading all of it "
+                             "(use with --max-samples)")
+    parser.add_argument("--shuffle-seed", type=int, default=None,
+                        help="Take a seeded random subset instead of the first rows")
     parser.add_argument("--insecure-ssl", action="store_true",
                         help="Skip HTTPS certificate checks (only for networks that "
                              "intercept TLS; also VLA_INSECURE_SSL=1)")
@@ -934,6 +952,13 @@ def main():
 
     # Setup
     config = load_config(args.config)
+    if args.epochs is not None:
+        if args.stage == 1:
+            config.training.stage1_epochs = args.epochs
+        else:
+            config.training.stage2_epochs = args.epochs
+    if args.output_dir:
+        config.training.checkpoint_dir = args.output_dir
     set_seed(config.training.seed)
 
     from utils.logging import get_logger
@@ -976,10 +1001,13 @@ def main():
             split="train",
             max_samples=args.max_samples,
             include_screenshot=True,
+            streaming=args.streaming,
+            shuffle_seed=args.shuffle_seed,
         )
         log.info(f"Loaded {len(train_samples)} training samples")
         result = trainer.train_stage1(train_samples)
         log.info(f"Stage 1 complete: {result}")
+        _write_history(config.training.checkpoint_dir, result, args, len(train_samples))
 
     if args.stage == 2:
         if not args.checkpoint:
@@ -997,6 +1025,7 @@ def main():
         log.info(f"Built {len(trajectories)} trajectories")
         result = trainer.train_stage2(trajectories)
         log.info(f"Stage 2 complete: {result}")
+        _write_history(config.training.checkpoint_dir, result, args, len(trajectories))
 
     log.info("Training complete!")
 

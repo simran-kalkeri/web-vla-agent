@@ -62,3 +62,29 @@ def test_resume_reruns_only_missing_samples(tmp_path):
     assert model.calls == 1                      # only sample 1 was re-run
     assert metrics["total_samples"] == 3
     assert metrics["api_errors"] == 0
+
+
+def test_calibration_metrics():
+    from evaluation.evaluate import calibration_metrics
+
+    perfect = calibration_metrics([0.9, 0.8, 0.2, 0.1], [True, True, False, False])
+    assert perfect["auroc"] == 1.0
+    assert perfect["selective_acc@50"] == 1.0
+    useless = calibration_metrics([0.5, 0.5, 0.5, 0.5], [True, False, True, False])
+    assert useless["auroc"] == 0.5
+    assert abs(useless["ece"]) < 1e-9          # 50% sure, 50% right
+    over = calibration_metrics([1.0, 1.0], [False, False])
+    assert over["ece"] == 1.0 and "auroc" not in over
+
+
+def test_candidate_recall_flag():
+    from evaluation.evaluate import VLAEvaluator
+
+    ev = VLAEvaluator()
+    cands = [{"backend_node_id": 5}, {"backend_node_id": 7}]
+    hit = ev.evaluate_step({"action": "CLICK", "candidate": 1}, {"action": "CLICK"},
+                           candidates=cands, gt_backend_node_id=7)
+    miss = ev.evaluate_step({"action": "CLICK", "candidate": 1}, {"action": "CLICK"},
+                            candidates=cands, gt_backend_node_id=9)
+    assert hit.gt_in_candidates and hit.candidate_correct
+    assert not miss.gt_in_candidates and not miss.candidate_correct

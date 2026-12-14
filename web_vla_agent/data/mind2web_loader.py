@@ -121,8 +121,13 @@ class Mind2WebLoader:
         max_neg_candidates: int = 63,       # C3/I3: 63 neg + 1 pos = 64
         scroll_augmentation: bool = True,
         scroll_aug_ratio: float = 0.05,
+        max_image_pixels: Optional[int] = 1_048_576,
     ):
         self.dataset_name = dataset_name
+        # Full-page screenshots can be 1280x10000+. The processor shrinks them
+        # to image_max_tokens (~260K px) anyway, so keep a moderate copy in
+        # memory instead of the decoded original (None = keep original).
+        self.max_image_pixels = max_image_pixels
         self.max_dom_nodes = max_dom_nodes
         self.max_text_per_node = max_text_per_node
         self.max_neg_candidates = max_neg_candidates
@@ -147,6 +152,7 @@ class Mind2WebLoader:
         split: str = "train",
         max_samples: Optional[int] = None,
         streaming: bool = False,
+        shuffle_seed: Optional[int] = None,
     ):
         """
         Load the raw HuggingFace dataset.
@@ -168,6 +174,12 @@ class Mind2WebLoader:
             ds = load_dataset(self.dataset_name, split=split, streaming=True)
         else:
             ds = load_dataset(self.dataset_name, split=split)
+
+        if shuffle_seed is not None:
+            # Rows are grouped by task/website: shuffle before taking a subset
+            # so it covers many websites, not just the first few.
+            ds = (ds.shuffle(seed=shuffle_seed, buffer_size=1000) if streaming
+                  else ds.shuffle(seed=shuffle_seed))
 
         if max_samples:
             if streaming:
@@ -621,6 +633,7 @@ class Mind2WebLoader:
         max_samples: Optional[int] = None,
         include_screenshot: bool = True,
         streaming: bool = False,
+        shuffle_seed: Optional[int] = None,
     ) -> List[Mind2WebSample]:
         """
         Build all training examples from the dataset.
@@ -629,7 +642,8 @@ class Mind2WebLoader:
         generates a SCROLL action that teaches the model to scroll when
         the target element would be below the viewport.
         """
-        ds = self.load_dataset(split=split, max_samples=max_samples, streaming=streaming)
+        ds = self.load_dataset(split=split, max_samples=max_samples, streaming=streaming,
+                               shuffle_seed=shuffle_seed)
         samples = []
         scroll_count = 0
 
@@ -872,8 +886,14 @@ class Mind2WebLoader:
         if img is None:
             return None
 
-        # Ensure RGB (Qwen2-VL image processor requires 3-channel input)
+        # Ensure RGB (Qwen-VL image processors require 3-channel input)
         if img.mode != "RGB":
             img = img.convert("RGB")
+
+        cap = getattr(self, "max_image_pixels", None)
+        if cap and img.width * img.height > cap:
+            scale = (cap / (img.width * img.height)) ** 0.5
+            img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                             Image.BICUBIC)
 
         return img
