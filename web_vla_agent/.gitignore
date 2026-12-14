@@ -49,3 +49,6 @@ Thumbs.db
 # Kaggle job outputs (scripts/kaggle/run.py)
 kaggle_runs/
 *.egg-info/
+
+# Committed evaluation results (per-step records)
+!results/**/*.jsonl

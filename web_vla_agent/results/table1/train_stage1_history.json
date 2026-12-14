@@ -1,0 +1,32 @@
+{
+  "args": {
+    "config": null,
+    "device": "cuda",
+    "stage": 1,
+    "max_samples": 2000,
+    "checkpoint": null,
+    "epochs": 2,
+    "output_dir": "/kaggle/working/out/ckpt",
+    "streaming": true,
+    "shuffle_seed": 42,
+    "insecure_ssl": false
+  },
+  "num_samples": 1949,
+  "stage": 1,
+  "metrics": [
+    {
+      "epoch": 1,
+      "stage": 1,
+      "loss": 0.25620010633170337,
+      "time": 7838.327302694321,
+      "lr": 0.00011642222227065089
+    },
+    {
+      "epoch": 2,
+      "stage": 1,
+      "loss": 0.13630161783979675,
+      "time": 7820.531886339188,
+      "lr": 1.0289021446308056e-08
+    }
+  ]
+}

@@ -6,6 +6,8 @@ Web VLA Agent looks at a live web page (screenshot + DOM), reads a task such as 
 
 The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen3-VL-2B-Instruct with LoRA/QLoRA; Qwen2-VL-2B-Instruct is kept as a baseline) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
 
+**Headline result:** after fine-tuning on about 2,000 demonstration steps on a free Kaggle T4, step success on unseen Mind2Web tasks rises from 6.0% to 51.4%, and the model's confidence starts to separate right from wrong answers (AUROC 0.66 to 0.91). See [Results](#results).
+
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
 ![Hugging Face Transformers](https://img.shields.io/badge/Transformers-Qwen3--VL-FFD21E?logo=huggingface&logoColor=black)
@@ -18,6 +20,7 @@ The problem it addresses: scripted browser automation breaks whenever a site cha
 ## Table of Contents
 
 - [Features](#features)
+- [Results](#results)
 - [Demo / Screenshots](#demo--screenshots)
 - [Tech Stack](#tech-stack)
 - [Project Structure](#project-structure)
@@ -92,10 +95,50 @@ flowchart LR
 | Per-action P / R / F1 | Precision, recall and F1 per action type |
 | Latency and failure breakdown | Mean inference time and error-type distribution |
 
-The original project documentation set these **targets** (goals, not measured results): element accuracy 35 to 45%, Recall@5 at least 60%, action accuracy at least 70%, macro F1 at least 0.6. No evaluation results are committed to the repository yet.
+The evaluation also records candidate recall and confidence calibration (ECE, AUROC, accuracy on the most-confident steps), supports a `--no-screenshot` ablation, and takes seeded random subsets (`--shuffle-seed`). Measured results are in [Results](#results).
 
 ### Design notes
 `web_vla_agent/report/architecture_report.tex` is a LaTeX audit report documenting 19 defects and improvements that were resolved in the candidate-based architecture, including train/inference candidate-distribution alignment, trajectory grouping for Stage 2, identity-based evaluation, the cosine LR scheduler, a 64-candidate window and bounding-box grounding.
+
+---
+
+## Results
+
+Qwen3-VL-2B-Instruct on [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), before and after fine-tuning, with and without the screenshot. All runs were done on a free Kaggle T4 GPU; the per-step results are committed in [`web_vla_agent/results/table1/`](web_vla_agent/results/table1/) and the tables are produced by `python scripts/make_results_table.py`.
+
+**Table 1. Next-action prediction (%)**
+
+| Model | Screenshot | Cross-Task<br>element / step | Cross-Website<br>element / step | Cross-Domain<br>element / step |
+|---|---|---|---|---|
+| Zero-shot | yes | 8.8 / 6.0 | 7.0 / 3.6 | 7.8 / 6.4 |
+| Zero-shot | no | 8.4 / 5.6 | 6.0 / 3.0 | 10.0 / 7.2 |
+| **Fine-tuned** | **yes** | **57.0 / 51.4** | **54.4 / 48.2** | **46.8 / 41.8** |
+| Fine-tuned | no | 53.2 / 48.2 | 52.8 / 48.0 | 43.4 / 39.8 |
+
+- **Element**: the correct element was chosen. **Step**: element, action type and typed value all correct (step success).
+- Action-type accuracy rises from 64 to 74% zero-shot to 81 to 85% fine-tuned (all values in `results/table1/`).
+- Candidate recall (the correct element is in the list at all) is 95.2% on Cross-Task and Cross-Website and 93.4% on Cross-Domain. Steps without it are counted as failures, so 95.2% / 93.4% is the ceiling for both columns.
+
+**Table 2. Confidence calibration (mean over the three splits)**
+
+| Model | Screenshot | Mean confidence | ECE (lower is better) | AUROC | Step success on the 50% most confident steps |
+|---|---|---|---|---|---|
+| Zero-shot | yes | 88.8% | 0.83 | 0.66 | 7.3% |
+| **Fine-tuned** | **yes** | 92.8% | **0.43** | **0.91** | **82.2%** |
+
+Confidence is the model's mean token probability for its answer. AUROC is the chance that a correct answer gets a higher confidence than a wrong one (0.5 = no signal).
+
+**What this shows**
+- **Fine-tuning is what makes the agent work.** Step success goes from 4 to 7% zero-shot to 42 to 51% after training on 1,949 steps for two epochs.
+- **The screenshot helps after fine-tuning** (+3.2 points step success on Cross-Task, +2.0 on Cross-Domain), but barely on Cross-Website (+0.2). Untrained, the model gains nothing from it.
+- **Unseen domains are hardest**: Cross-Domain trails Cross-Task by about 10 points.
+- **Confidence becomes useful.** It is still overconfident (ECE 0.43), but it now ranks answers well (AUROC 0.91): on the half of steps the fine-tuned model is most sure of, 82% are fully correct. That makes it a usable signal for when the agent should verify or ask for help.
+
+**Setup and limits**
+- **Data:** a seeded random sample of 500 steps per test split (`--shuffle-seed 42`). With 500 steps the 95% margin of error is about ±4.4 points, so the screenshot gains are suggestive, not conclusive.
+- **Training:** Stage 1 only, on 1,949 random training steps (about a quarter of the training set). QLoRA 4-bit, r=16, lr 2e-4, effective batch 8, 2 epochs, float16 on a T4; about 4.5 hours.
+- **Candidates:** each step offers the correct element plus up to 63 other elements from the dataset, shuffled (a 64-way choice). Published Mind2Web systems first rank candidates with a separate model, so these numbers are **not directly comparable** to their leaderboard.
+- Single training run and seed.
 
 ---
 
@@ -423,7 +466,9 @@ Contributions are welcome.
 
 - Implement **Stage 3 RL fine-tuning** (reserved in the config; `pyproject.toml` lists an `rl` extra with Gymnasium and Stable-Baselines3).
 - Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
-- Publish **evaluation results** on `test_task`, `test_website` and `test_domain` against the target metrics above.
+- Fine-tune on the **full training set** and over several seeds, and run **Stage 2** (multi-step) training.
+- Evaluate with the standard Mind2Web **candidate-ranking** setup so results compare with published work.
+- Use the confidence signal for **self-checking and recovery** during live runs.
 - Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
 - Add CI to run the smoke tests on every push.
 

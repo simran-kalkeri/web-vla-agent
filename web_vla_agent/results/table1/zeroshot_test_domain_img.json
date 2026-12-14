@@ -1,0 +1,62 @@
+{
+  "total_samples": 467,
+  "valid_samples": 467,
+  "parse_success_rate": 1.0,
+  "api_errors": 0,
+  "element_accuracy": 0.0835117773019272,
+  "action_accuracy": 0.7558886509635975,
+  "value_accuracy": 0.8650963597430407,
+  "full_match_accuracy": 0.06852248394004283,
+  "mean_latency_ms": 1717.0259916807906,
+  "p95_latency_ms": 2117.2049045562744,
+  "mean_log_prob": -0.1167926655488484,
+  "candidate_recall": 1.0,
+  "calibration": {
+    "ece": 0.8238605828300669,
+    "mean_confidence": 0.8923830667701099,
+    "auroc": 0.6064655172413793,
+    "selective_acc@50": 0.07725321888412018
+  },
+  "per_action": {
+    "CLICK": {
+      "precision": 0.8612,
+      "recall": 0.8546,
+      "f1": 0.8579,
+      "support": 392
+    },
+    "TYPE": {
+      "precision": 0.2338,
+      "recall": 0.2951,
+      "f1": 0.2609,
+      "support": 61
+    },
+    "SELECT": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 14
+    },
+    "UNKNOWN": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 0
+    }
+  },
+  "failure_breakdown": {
+    "wrong_candidate": 319,
+    "wrong_action_type": 114,
+    "wrong_value": 2,
+    "total_failures": 435
+  },
+  "run": {
+    "backend": "local",
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "checkpoint": null,
+    "split": "test_domain",
+    "screenshot": true,
+    "shuffle_seed": 42,
+    "max_samples": 500,
+    "num_samples": 467
+  }
+}

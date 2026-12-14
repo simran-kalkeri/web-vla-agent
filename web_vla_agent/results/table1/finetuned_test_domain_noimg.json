@@ -1,0 +1,56 @@
+{
+  "total_samples": 467,
+  "valid_samples": 467,
+  "parse_success_rate": 1.0,
+  "api_errors": 0,
+  "element_accuracy": 0.46466809421841543,
+  "action_accuracy": 0.8822269807280514,
+  "value_accuracy": 0.8736616702355461,
+  "full_match_accuracy": 0.4261241970021413,
+  "mean_latency_ms": 2403.1066179786044,
+  "p95_latency_ms": 3035.2962017059326,
+  "mean_log_prob": -0.0779147194224544,
+  "candidate_recall": 1.0,
+  "calibration": {
+    "ece": 0.5018258514151821,
+    "mean_confidence": 0.9279500484173235,
+    "auroc": 0.8757031425785645,
+    "selective_acc@50": 0.7081545064377682
+  },
+  "per_action": {
+    "CLICK": {
+      "precision": 0.8821,
+      "recall": 0.9923,
+      "f1": 0.934,
+      "support": 392
+    },
+    "TYPE": {
+      "precision": 0.8333,
+      "recall": 0.2459,
+      "f1": 0.3797,
+      "support": 61
+    },
+    "SELECT": {
+      "precision": 1.0,
+      "recall": 0.5714,
+      "f1": 0.7273,
+      "support": 14
+    }
+  },
+  "failure_breakdown": {
+    "wrong_action_type": 55,
+    "wrong_candidate": 208,
+    "wrong_value": 5,
+    "total_failures": 268
+  },
+  "run": {
+    "backend": "local",
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "checkpoint": "/kaggle/input/notebooks/simrankalkeri/web-vla-train-s1/out/ckpt/stage1_epoch2",
+    "split": "test_domain",
+    "screenshot": false,
+    "shuffle_seed": 42,
+    "max_samples": 500,
+    "num_samples": 467
+  }
+}
