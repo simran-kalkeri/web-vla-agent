@@ -45,3 +45,7 @@ Thumbs.db
 
 # HuggingFace cache
 .cache/
+
+# Kaggle job outputs (scripts/kaggle/run.py)
+kaggle_runs/
+*.egg-info/

@@ -3,8 +3,12 @@
 # ============================================================
 
 model:
-  # Multimodal VLM backbone
-  name: "Qwen/Qwen2-VL-2B-Instruct"
+  # Multimodal VLM backbone (any Qwen-VL loadable with AutoModelForImageTextToText).
+  # Baseline for comparison: "Qwen/Qwen2-VL-2B-Instruct"
+  name: "Qwen/Qwen3-VL-2B-Instruct"
+  dtype: "auto"                 # bfloat16 where supported, float16 on T4 / older GPUs
+  attn_implementation: "sdpa"
+  use_fast_processor: false
   max_new_tokens: 256
   temperature: 0.1
   top_p: 0.9
@@ -17,13 +21,14 @@ model:
   lora_dropout: 0.05
   lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
   quantization_bits: 4
+  lora_vision_merger: true      # also adapt the vision-language merger layers
 
-  # Image resolution limits for Qwen2-VL processor
+  # Screenshot size in LM vision tokens (after the 2x2 merge).
   # With 64 candidates (~960 tokens) + task/history (~200 tokens),
   # vision must fit within 2048 - 1160 = ~888 token budget.
-  # 200704 = 256 * 28 * 28 → ~450 vision tokens (after 2×2 merge).
-  image_min_pixels: 43904      # 56 * 28 * 28 — ~150 vision tokens min
-  image_max_pixels: 200704     # 256 * 28 * 28 — ~450 vision tokens max
+  # Pixels are derived per backbone (28x28 per token on Qwen2-VL, 32x32 on Qwen3-VL).
+  image_min_tokens: 56
+  image_max_tokens: 256
 
   # Action types
   action_types: ["CLICK", "TYPE", "SELECT", "SCROLL", "DONE"]
@@ -44,9 +49,8 @@ training:
   max_grad_norm: 1.0
   seed: 42
 
-  # Mixed precision
-  fp16: false
-  bf16: true
+  # Mixed precision: chosen automatically from model.dtype
+  # (bfloat16 where supported, float16 + gradient scaling on T4).
 
   # Checkpointing
   save_every_n_epochs: 1

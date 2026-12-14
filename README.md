@@ -4,11 +4,11 @@
 
 Web VLA Agent looks at a live web page (screenshot + DOM), reads a task such as *"Search for Python tutorials"*, picks the right element from a numbered list of candidates, and emits one JSON action (`CLICK`, `TYPE`, `SELECT`, `SCROLL`, `STOP`). It then executes that action in a Playwright-controlled browser and repeats until the task is done.
 
-The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen2-VL-2B-Instruct with LoRA/QLoRA) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
+The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen3-VL-2B-Instruct with LoRA/QLoRA; Qwen2-VL-2B-Instruct is kept as a baseline) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
-![Hugging Face Transformers](https://img.shields.io/badge/Transformers-Qwen2--VL-FFD21E?logo=huggingface&logoColor=black)
+![Hugging Face Transformers](https://img.shields.io/badge/Transformers-Qwen3--VL-FFD21E?logo=huggingface&logoColor=black)
 ![PEFT](https://img.shields.io/badge/PEFT-LoRA%20%2F%20QLoRA-blueviolet)
 ![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)
 ![Version](https://img.shields.io/badge/version-2.0.0-blue)
@@ -46,7 +46,7 @@ The problem it addresses: scripted browser automation breaks whenever a site cha
 flowchart LR
     A[Web page] -->|screenshot + DOM| B[Candidate extraction]
     B --> C[Prompt builder]
-    C --> D[Qwen2-VL + LoRA<br/>or Groq backend]
+    C --> D[Qwen3-VL + LoRA<br/>or Groq backend]
     D --> E{Valid / confident?}
     E -->|no: regenerate or auto-scroll| D
     E -->|yes| F[Action decoder]
@@ -55,16 +55,16 @@ flowchart LR
 ```
 
 ### Model and training
-- **Backbone**: `Qwen/Qwen2-VL-2B-Instruct`, fine-tuned with LoRA; 4-bit NF4 QLoRA via bitsandbytes is on by default (`r=16`, `alpha=32`, `dropout=0.05`, targets `q/k/v/o_proj` and `gate/up/down_proj`).
+- **Backbone**: `Qwen/Qwen3-VL-2B-Instruct` (set by `model.name`; `Qwen/Qwen2-VL-2B-Instruct` works as a baseline), fine-tuned with LoRA; 4-bit NF4 QLoRA via bitsandbytes is on by default (`r=16`, `alpha=32`, `dropout=0.05`, targets `q/k/v/o_proj`, `gate/up/down_proj` and the vision-language merger).
 - **Multi-stage imitation learning** on Multimodal-Mind2Web:
   - *Stage 1*: single-step imitation (state to next action).
   - *Stage 2*: multi-step trajectories with ground-truth action history (teacher forcing), resumed from a Stage 1 checkpoint.
   - *Stage 3*: RL fine-tuning is planned (reserved in the config) but not implemented yet; the CLI accepts `--stage 1` or `--stage 2`.
-- AdamW with a cosine learning-rate schedule and linear warmup, BF16, gradient clipping, gradient accumulation, and scroll-action augmentation.
-- Vision token budget control (`image_min_pixels` / `image_max_pixels`) so 64 candidates plus the screenshot fit in a 2,048-token context.
+- AdamW with a cosine learning-rate schedule and linear warmup, gradient clipping, gradient accumulation, and scroll-action augmentation. Precision is picked per GPU: bfloat16 where supported, float16 with gradient scaling on older GPUs such as Kaggle's T4.
+- Vision token budget control (`image_min_tokens` / `image_max_tokens`, converted to pixels per backbone) so 64 candidates plus the screenshot fit in a 2,048-token context.
 
 ### Inference backends
-- **`local`**: Qwen2-VL on your machine (CPU or CUDA), optionally with a trained LoRA checkpoint.
+- **`local`**: Qwen3-VL on your machine (CPU or CUDA), optionally with a trained LoRA checkpoint.
 - **`groq`**: drop-in cloud backend using the Groq API (default model `qwen/qwen3.8-27b`; Groq retires models often, so override it with `--groq-model` or `groq.model` if needed); screenshots are sent as base64 images. No local GPU required.
 
 ### Robustness and safety
@@ -119,7 +119,7 @@ File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 |---|---|
 | **Frontend** | None (command-line tool) |
 | **Backend** | Python 3.10+, asyncio, Playwright (Chromium), BeautifulSoup4 + lxml |
-| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, `qwen-vl-utils`, Hugging Face Datasets; Qwen2-VL-2B-Instruct; optional Groq API (`qwen/qwen3.8-27b`) and sentence-transformers |
+| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, Hugging Face Datasets; Qwen3-VL-2B-Instruct (Qwen2-VL-2B-Instruct baseline); optional Groq API (`qwen/qwen3.8-27b`) and sentence-transformers |
 | **Database** | None |
 | **Tools & DevOps** | YAML config + dataclasses, structured JSON-lines logging, optional Weights & Biases, pytest, ruff, setuptools (`pyproject.toml`) |
 
@@ -144,7 +144,8 @@ web-vla-agent/
     │   ├── playwright_env.py      # Gym-like Playwright browser env (+ mock mode)
     │   └── dom_serializer.py      # Structured DOM serialization with bounding boxes
     ├── models/
-    │   ├── vla_model.py           # Qwen2-VL wrapper: QLoRA/LoRA, generation, loss
+    │   ├── vla_model.py           # Qwen-VL wrapper: QLoRA/LoRA, generation, loss
+    │   ├── backbone.py            # dtype choice, LoRA target selection, image token budget
     │   ├── groq_model.py          # Groq cloud backend with the same interface
     │   ├── prompt_builder.py      # Candidate-based multimodal prompts
     │   ├── action_decoder.py      # Robust JSON parsing + validation
@@ -164,10 +165,13 @@ web-vla-agent/
     │   ├── config.py              # Dataclass config + YAML overlay (VLA_CONFIG)
     │   └── logging.py             # Console + JSONL logging, timers
     ├── scripts/
-    │   └── diagnose_data.py       # Dataset inspection helper
+    │   ├── diagnose_data.py       # Dataset inspection helper
+    │   ├── smoke_backbone.py      # GPU smoke test: load, LoRA, generate, one train step
+    │   └── kaggle/                # Run jobs on a Kaggle T4 from your machine
     ├── tests/
     │   ├── test_smoke.py          # CPU-only smoke tests (no model download)
-    │   └── test_lora_targets.py   # LoRA target-module discovery tests
+    │   ├── test_lora_targets.py   # LoRA targets, dtype and image-budget helpers
+    │   └── test_evaluate_resume.py  # Evaluation resume / API-error handling
     ├── report/
     │   └── architecture_report.tex  # Architecture and defect-audit report
     ├── inference_output/          # Example step screenshots from agent runs
@@ -181,9 +185,9 @@ web-vla-agent/
 ### Prerequisites
 - Python 3.10+
 - Git
-- For local training/inference: a CUDA GPU is strongly recommended. Earlier project notes estimate about 10 GB VRAM for 4-bit QLoRA. CPU works for smoke tests and mock runs but is very slow for the model.
+- For training/inference: a CUDA GPU. A free Kaggle T4 (16 GB) is enough for the 2B model with 4-bit QLoRA; see [Run on Kaggle](#run-on-kaggle). CPU works for unit tests and mock runs but is too slow for the model.
 - For the Groq backend: a Groq API key (no GPU needed).
-- Internet access on first run to download `Qwen/Qwen2-VL-2B-Instruct` and `osunlp/Multimodal-Mind2Web` from Hugging Face.
+- Internet access on first run to download `Qwen/Qwen3-VL-2B-Instruct` and `osunlp/Multimodal-Mind2Web` from Hugging Face.
 
 ### Steps
 
@@ -234,8 +238,8 @@ All hyperparameters live in [`web_vla_agent/configs/default.yaml`](web_vla_agent
 
 | Section | Defaults |
 |---|---|
-| `model` | `Qwen/Qwen2-VL-2B-Instruct`, QLoRA 4-bit, LoRA r=16 / alpha=32, `max_new_tokens=256`, `temperature=0.1` |
-| `training` | Stage 1: 3 epochs, Stage 2: 5 epochs, lr `2e-4`, batch 1 x grad-accum 8, BF16, `max_seq_length=2048`, checkpoints in `checkpoints_v2/` |
+| `model` | `Qwen/Qwen3-VL-2B-Instruct`, `dtype: auto`, QLoRA 4-bit, LoRA r=16 / alpha=32, `max_new_tokens=256`, `temperature=0.1` |
+| `training` | Stage 1: 3 epochs, Stage 2: 5 epochs, lr `2e-4`, batch 1 x grad-accum 8, `max_seq_length=2048`, checkpoints in `checkpoints_v2/` |
 | `data` | `osunlp/Multimodal-Mind2Web`, 64 candidates (1 positive + 63 negatives), up to 120 DOM nodes, 10 history actions |
 | `environment` | `headless: false`, 1280x720 viewport, 30 s action timeout, 600 s episode timeout, `max_steps: 30` |
 | `uncertainty` | log-prob threshold `-2.0`, beam width 3, max 2 regenerations |
@@ -322,6 +326,24 @@ Results are saved to `--output` (default `evaluation_results.json`), together wi
 - Samples where the model call itself fails (rate limit, network) are reported as `api_errors` and are **not** scored as wrong answers.
 - Candidate order is seeded from `training.seed`, so repeated runs see identical inputs.
 - Groq's free tier allows about 200K tokens per day for the default model; one Mind2Web step with a screenshot and 64 candidates is about 4.5K tokens.
+
+### Run on Kaggle
+
+`scripts/kaggle/run.py` runs any command on a free Kaggle T4 from your machine: it pushes a **private** kernel that clones this repo at a git ref, installs it, runs your commands from `web_vla_agent/`, then downloads `/kaggle/working/out` to `kaggle_runs/<job>/`.
+
+One-time setup: `pip install kaggle`, verify your phone number on Kaggle (needed for GPU and internet), and save an API token (kaggle.com > Settings > API > Create New Token) as `~/.kaggle/kaggle.json`.
+
+```bash
+cd web_vla_agent
+
+# Smoke test the backbone: load, LoRA, generate, one training step
+python scripts/kaggle/run.py smoke --ref main \
+    --cmd "python scripts/smoke_backbone.py --out /kaggle/working/out/smoke.json"
+
+# Zero-shot evaluation on 200 test_task steps
+python scripts/kaggle/run.py eval-zeroshot --ref main \
+    --cmd "python -m evaluation.evaluate --split test_task --streaming --max-samples 200 --device cuda --output /kaggle/working/out/test_task.json --resume /kaggle/working/out/test_task.jsonl"
+```
 
 ### Action space
 

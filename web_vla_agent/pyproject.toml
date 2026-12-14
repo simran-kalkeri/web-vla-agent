@@ -11,22 +11,21 @@ license = {text = "MIT"}
 
 dependencies = [
     # Core
-    "torch>=2.0",
+    "torch>=2.3",
     "torchvision",
-    "transformers>=4.36",
-    "peft>=0.7",
-    "accelerate>=0.25",
+    "transformers>=4.57.0,<5.0",
+    "peft>=0.17.0",
+    "accelerate>=1.1.0",
 
     # Multimodal
     "Pillow>=10.0",
     "numpy>=1.24",
-    "qwen-vl-utils",
 
     # Browser
     "playwright>=1.40",
 
     # Data
-    "datasets>=2.14",
+    "datasets>=2.19",
     "beautifulsoup4>=4.12",
     "lxml>=4.9",
 
@@ -42,7 +41,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7.4", "ruff>=0.1", "pytest-asyncio"]
 rl = ["gymnasium>=0.29", "stable-baselines3>=2.1"]
-qlora = ["bitsandbytes>=0.43"]
+qlora = ["bitsandbytes>=0.45"]
 groq = ["groq>=0.9"]
 
 [project.scripts]

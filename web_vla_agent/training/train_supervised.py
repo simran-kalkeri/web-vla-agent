@@ -184,15 +184,16 @@ def multimodal_collate_fn(batch, processor, prompt_builder, max_seq_length=2048)
             batch_inputs["image_grid_thw"] = batch_inputs["image_grid_thw"].unsqueeze(0)
 
     # I6: Check for excessive vision tokens
-    # Qwen2-VL merges 2×2 patches after the patch encoder, so actual
-    # LM vision tokens = raw_patches / 4 (merge_size^2 = 4)
+    # Qwen-VL merges merge_size x merge_size patches after the patch encoder,
+    # so actual LM vision tokens = raw_patches / merge_size^2
     if "image_grid_thw" in batch_inputs:
+        merge = int(getattr(getattr(processor, "image_processor", None), "merge_size", 2) or 2)
         raw_patches = batch_inputs["image_grid_thw"].prod(dim=-1).sum().item()
-        actual_tokens = raw_patches // 4  # 2x2 merge
+        actual_tokens = raw_patches // (merge * merge)
         if actual_tokens > 1200:
             logger.warning(
                 f"High vision token count: {actual_tokens} actual LM tokens "
-                f"({raw_patches} raw patches). Consider lowering image_max_pixels."
+                f"({raw_patches} raw patches). Consider lowering image_max_tokens."
             )
 
     # ── Build labels with prompt masking ──
@@ -475,18 +476,15 @@ class VLATrainer:
         else:
             logger.info("Skipping apply_lora() — checkpoint will provide LoRA weights")
 
-        # I6: Configure processor image resolution limits
-        if hasattr(self.model.processor, "image_processor"):
-            self.model.processor.image_processor.min_pixels = (
-                self.config.model.image_min_pixels
-            )
-            self.model.processor.image_processor.max_pixels = (
-                self.config.model.image_max_pixels
-            )
-            logger.info(
-                f"Image processor: min_pixels={self.config.model.image_min_pixels}, "
-                f"max_pixels={self.config.model.image_max_pixels}"
-            )
+        # I6: screenshot size limits are applied in VLAModel.load()
+        # (models/backbone.configure_image_processor), shared with inference.
+
+        # float16 (e.g. Kaggle T4, no bfloat16) needs loss scaling to avoid
+        # gradient underflow; bfloat16 / float32 run without it.
+        self.scaler = torch.amp.GradScaler(
+            "cuda", enabled=(self.model.dtype == torch.float16 and torch.cuda.is_available())
+        )
+        logger.info(f"Compute dtype: {self.model.dtype} (grad scaling: {self.scaler.is_enabled()})")
 
         # Setup optimizer — only LoRA parameters
         trainable_params = [p for p in self.model.model.parameters() if p.requires_grad]
@@ -608,13 +606,14 @@ class VLATrainer:
 
                     # Scale loss for gradient accumulation
                     scaled_loss = loss / grad_accum
-                    scaled_loss.backward()
+                    self.scaler.scale(scaled_loss).backward()
 
                     epoch_loss += loss.item()
                     epoch_steps += 1
 
                     if (batch_idx + 1) % grad_accum == 0:
                         # Gradient clipping + optimizer step
+                        self.scaler.unscale_(self.optimizer)
                         trainable = [p for p in self.model.model.parameters() if p.requires_grad]
                         grad_norm = torch.nn.utils.clip_grad_norm_(
                             trainable,
@@ -627,10 +626,13 @@ class VLATrainer:
                                 f"  ⚠️  NaN grad_norm at step {total_steps+1}, "
                                 f"zeroing grads (batch {batch_idx+1})"
                             )
+                            # With fp16 scaling this lowers the loss scale
+                            self.scaler.update()
                             self.optimizer.zero_grad()
                             continue
 
-                        self.optimizer.step()
+                        self.scaler.step(self.optimizer)
+                        self.scaler.update()
 
                         # S1 FIX: Step the LR scheduler
                         if self.scheduler:
@@ -668,11 +670,13 @@ class VLATrainer:
             # ── End-of-epoch: flush any remaining accumulated gradients ──
             remaining = epoch_steps % grad_accum
             if remaining > 0:
+                self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(
                     [p for p in self.model.model.parameters() if p.requires_grad],
                     self.config.training.max_grad_norm,
                 )
-                self.optimizer.step()
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
                 if self.scheduler:
                     self.scheduler.step()
                     current_lr = self.scheduler.get_last_lr()[0]
@@ -953,7 +957,7 @@ def main():
     # Load prior stage checkpoint if specified
     if args.checkpoint:
         log.info(f"Loading checkpoint: {args.checkpoint}")
-        trainer.model.load_lora(args.checkpoint)
+        trainer.model.load_lora(args.checkpoint, trainable=True)
         log.info("Checkpoint loaded — continuing training from prior stage weights")
 
         # Re-create optimizer with the newly loaded LoRA parameters

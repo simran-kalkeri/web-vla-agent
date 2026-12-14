@@ -1,11 +1,13 @@
 """
-Core VLA Model — Qwen2-VL Multimodal Transformer.
+Core VLA Model — Qwen-VL Multimodal Transformer.
 
-End-to-end multimodal web agent using Qwen2-VL as backbone.
+End-to-end multimodal web agent using a Qwen-VL backbone
+(default Qwen3-VL-2B-Instruct; Qwen2-VL-2B-Instruct is kept as a baseline).
 All tokens (task, DOM, action history, screenshot patches) fully cross-attend.
 
 Architecture:
-  - Qwen2-VL-2B-Instruct (or 7B) with optional QLoRA (4-bit quantization)
+  - Qwen3-VL-2B-Instruct (or any Qwen-VL loadable with
+    AutoModelForImageTextToText) with optional QLoRA (4-bit quantization)
   - Full vision-language cross-attention (no bi-encoder)
   - Autoregressive JSON action generation
   - Token-level log probability extraction for uncertainty
@@ -14,7 +16,8 @@ Stability rules:
   - QLoRA via bitsandbytes when config.model.use_qlora is True
   - No manual image resizing (processor handles it)
   - No process_vision_info (direct processor call, matching training)
-  - processor.image_processor.min_pixels/max_pixels set to match training
+  - screenshot size bounded in vision tokens (models/backbone.py), same as training
+  - compute dtype picked per GPU: bfloat16 where supported, float16 on T4
 """
 from __future__ import annotations
 from PIL import Image
@@ -25,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+from models.backbone import configure_image_processor, pick_dtype, select_lora_targets
 from utils.config import VLAConfig, load_config
 
 logger = logging.getLogger(__name__)
@@ -32,10 +36,10 @@ logger = logging.getLogger(__name__)
 
 class VLAModel:
     """
-    Multimodal VLA Web Agent backed by Qwen2-VL.
+    Multimodal VLA Web Agent backed by a Qwen-VL model.
 
     Supports:
-      - GPU inference with optional QLoRA (4-bit) or pure bfloat16
+      - GPU inference with optional QLoRA (4-bit), in bfloat16 or float16
       - LoRA adapters for parameter-efficient fine-tuning
       - Autoregressive JSON action generation
       - Token-level log probability extraction
@@ -59,6 +63,7 @@ class VLAModel:
         self.model = None
         self.processor = None
         self.tokenizer = None
+        self.dtype = pick_dtype(device, getattr(self.config.model, "dtype", "auto"))
         self._is_loaded = False
 
     def load(self) -> None:
@@ -70,14 +75,14 @@ class VLAModel:
         use_qlora = getattr(self.config.model, "use_qlora", False)
         quant_bits = getattr(self.config.model, "quantization_bits", 4)
 
-        from transformers import Qwen2VLForConditionalGeneration, AutoProcessor
+        from transformers import AutoModelForImageTextToText, AutoProcessor
 
         # Build model loading kwargs
+        device_map = {"": 0} if str(self.device).startswith("cuda") else {"": self.device}
         model_kwargs = {
-            "torch_dtype": torch.bfloat16,
-            "device_map": {"": 0},
-            "trust_remote_code": True,
-            "attn_implementation": "eager",
+            "dtype": self.dtype,
+            "device_map": device_map,
+            "attn_implementation": getattr(self.config.model, "attn_implementation", "sdpa"),
         }
 
         if use_qlora:
@@ -90,44 +95,39 @@ class VLAModel:
                 load_in_4bit=(quant_bits == 4),
                 load_in_8bit=(quant_bits == 8),
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_compute_dtype=self.dtype,
                 bnb_4bit_use_double_quant=True,
             )
             model_kwargs["quantization_config"] = bnb_config
         else:
-            logger.info(f"Loading {model_name} in pure bfloat16 (no quantization)...")
+            logger.info(f"Loading {model_name} in {self.dtype} (no quantization)...")
 
-        self.model = Qwen2VLForConditionalGeneration.from_pretrained(
+        self.model = AutoModelForImageTextToText.from_pretrained(
             model_name,
             **model_kwargs,
         )
 
-        # Load processor (handles both text + vision)
-        # NOTE: use_fast=False is REQUIRED — the fast Qwen2VLImageProcessor
-        # (new default in recent transformers) returns corrupted image_grid_thw
-        # values, causing overflow in the vision encoder's rotary positional
-        # embedding. The slow processor produces correct grid values.
+        # Load processor (handles both text + vision).
+        # use_fast_processor=False keeps the slow image processor, which older
+        # transformers releases needed for correct image_grid_thw values.
         self.processor = AutoProcessor.from_pretrained(
             model_name,
-            trust_remote_code=True,
-            use_fast=False,
+            use_fast=getattr(self.config.model, "use_fast_processor", False),
         )
         self.tokenizer = self.processor.tokenizer
 
-        # Set image processor resolution limits to MATCH TRAINING exactly.
-        # Training (train_supervised.py:265-269) sets these on the processor.
-        # Without this, the processor uses different defaults and produces
-        # different vision token counts → distribution drift.
-        if hasattr(self.processor, "image_processor"):
-            self.processor.image_processor.min_pixels = (
-                self.config.model.image_min_pixels
-            )
-            self.processor.image_processor.max_pixels = (
-                self.config.model.image_max_pixels
-            )
+        # Bound the screenshot size in vision tokens, exactly as training does,
+        # so train and inference see the same number of image tokens.
+        limits = configure_image_processor(
+            self.processor,
+            self.config.model.image_min_tokens,
+            self.config.model.image_max_tokens,
+        )
+        if limits:
             logger.info(
-                f"Image processor: min_pixels={self.config.model.image_min_pixels}, "
-                f"max_pixels={self.config.model.image_max_pixels}"
+                f"Image processor: {self.config.model.image_min_tokens}-"
+                f"{self.config.model.image_max_tokens} vision tokens "
+                f"({limits[0]}-{limits[1]} pixels)"
             )
 
         # NOTE: Embedding resize is deferred to apply_lora() / load_lora().
@@ -146,9 +146,9 @@ class VLAModel:
         """
         Apply LoRA adapters for fine-tuning.
 
-        Targets:
+        Targets (exact module names, see models/backbone.py):
           - Language model: q/k/v/o_proj, gate/up/down_proj
-          - Vision-language merger: cross-attention projections
+          - Vision-language merger(s) when model.lora_vision_merger is True
 
         This ensures vision grounding adapts during fine-tuning,
         not just text generation.
@@ -165,29 +165,21 @@ class VLAModel:
             self.model = prepare_model_for_kbit_training(self.model)
             logger.info("Model prepared for QLoRA k-bit training")
 
-        # Build target modules list — include vision merger layers
-        target_modules = list(self.config.model.lora_target_modules)
-
-        # Discover cross-attention / merger modules in the model.
-        # Only collect known-safe leaf names to avoid accidentally targeting
-        # unrelated modules that share a generic name like 'fc1' or 'mlp'.
-        _VISION_LEAF_NAMES = frozenset({"fc1", "fc2", "q_proj", "k_proj", "v_proj", "o_proj"})
-        vision_targets = set()
-        for name, _ in self.model.named_modules():
-            # Qwen2-VL uses 'visual.merger' for vision-language bridge
-            if "merger" in name:
-                leaf = name.split(".")[-1]
-                if leaf in _VISION_LEAF_NAMES:
-                    vision_targets.add(leaf)
-            # Also catch cross-attention projections
-            if "cross_attn" in name:
-                leaf = name.split(".")[-1]
-                if leaf in _VISION_LEAF_NAMES:
-                    vision_targets.add(leaf)
-
-        # Merge with language model targets and deduplicate
-        all_targets = list(set(target_modules) | vision_targets)
-        logger.info(f"LoRA target modules: {sorted(all_targets)}")
+        # Exact module names: language-model projections plus (optionally)
+        # the vision-language merger. Vision-encoder blocks are excluded.
+        all_targets = select_lora_targets(
+            ((name, isinstance(module, torch.nn.Linear))
+             for name, module in self.model.named_modules()),
+            lm_targets=self.config.model.lora_target_modules,
+            include_vision_merger=getattr(self.config.model, "lora_vision_merger", True),
+        )
+        if not all_targets:
+            raise RuntimeError("No LoRA target modules found in the model")
+        n_merger = sum(1 for n in all_targets if ".visual." in f".{n}.")
+        logger.info(
+            f"LoRA targets: {len(all_targets)} modules "
+            f"({len(all_targets) - n_merger} language model, {n_merger} vision merger)"
+        )
 
         lora_config = LoraConfig(
             r=self.config.model.lora_r,
@@ -202,12 +194,11 @@ class VLAModel:
 
         # Resize embedding table AFTER prepare_model_for_kbit_training and
         # get_peft_model, which can reset or wrap the embedding layer.
-        # Qwen2-VL config.vocab_size (151936) does NOT include vision special
-        # tokens that the tokenizer can produce (up to 152064). Any token ID
-        # outside the embedding table causes a CUDA assertion failure.
+        # Only GROW it: the Qwen checkpoints pad the table (151936) beyond the
+        # tokenizer length, and shrinking it would cut the tied output head.
         actual_emb_size = self.model.get_input_embeddings().weight.shape[0]
         tokenizer_size = len(self.tokenizer)
-        if tokenizer_size != actual_emb_size:
+        if tokenizer_size > actual_emb_size:
             logger.info(
                 f"Resizing token embeddings: {actual_emb_size} -> {tokenizer_size}"
             )
@@ -313,7 +304,7 @@ class VLAModel:
         gpu_inputs["attention_mask"] = inputs["attention_mask"].to(device)
         if "pixel_values" in inputs:
             gpu_inputs["pixel_values"] = inputs["pixel_values"].to(
-                device=device, dtype=torch.bfloat16
+                device=device, dtype=self.dtype
             )
         if "image_grid_thw" in inputs:
             gpu_inputs["image_grid_thw"] = inputs["image_grid_thw"].to(
@@ -354,7 +345,6 @@ class VLAModel:
                     output_scores=return_log_probs,
                     return_dict_in_generate=return_log_probs,
                     use_cache=True,
-                    return_legacy_cache=True,
                 )
         finally:
             del gpu_inputs  # always free GPU inputs, even on exception
@@ -439,7 +429,7 @@ class VLAModel:
         gpu_inputs["attention_mask"] = inputs["attention_mask"].to(device)
         if "pixel_values" in inputs:
             gpu_inputs["pixel_values"] = inputs["pixel_values"].to(
-                device=device, dtype=torch.bfloat16
+                device=device, dtype=self.dtype
             )
         if "image_grid_thw" in inputs:
             gpu_inputs["image_grid_thw"] = inputs["image_grid_thw"].to(
@@ -459,7 +449,6 @@ class VLAModel:
                     output_scores=True,
                     return_dict_in_generate=True,
                     use_cache=True,
-                    return_legacy_cache=True,
                 )
         finally:
             del gpu_inputs
@@ -541,13 +530,11 @@ class VLAModel:
         }
 
         if pixel_values is not None:
-            # Cast to model compute dtype — processor returns float32,
-            # but vision encoder runs in bfloat16 under QLoRA.
-            pv = pixel_values.to(device=device, dtype=torch.bfloat16)
+            # Cast to model compute dtype — processor returns float32.
+            pv = pixel_values.to(device=device, dtype=self.dtype)
 
-            # Clamp to prevent bfloat16 overflow in vision encoder.
-            # bfloat16 max ≈ 3.4e38 but extreme pixel values from corrupt
-            # images can cause NaN in rotary position embeddings.
+            # Guard against NaN/Inf from corrupt images, which would
+            # propagate through the vision encoder's rotary embeddings.
             if torch.isnan(pv).any() or torch.isinf(pv).any():
                 logger.warning("NaN/Inf in pixel_values — replacing with zeros")
                 pv = torch.nan_to_num(pv, nan=0.0, posinf=1.0, neginf=-1.0)
@@ -600,26 +587,34 @@ class VLAModel:
             self.model.save_pretrained(path)
             logger.info(f"LoRA adapters saved to {path}")
 
-    def load_lora(self, path: str) -> None:
-        """Load LoRA adapter weights and enable them for continued training."""
+    def load_lora(self, path: str, trainable: bool = False) -> None:
+        """Load LoRA adapter weights.
+
+        trainable=False (default) loads them frozen for inference;
+        trainable=True keeps them trainable, e.g. to continue from a
+        Stage 1 checkpoint into Stage 2.
+        """
         if not self._is_loaded:
             self.load()
 
-        # Resize embeddings to match what was done during training (apply_lora).
-        # The base model vocab size (151936) differs from the tokenizer size used
-        # at training time, so we must resize before loading the checkpoint or
-        # PEFT will raise a size-mismatch RuntimeError.
+        # Resize embeddings exactly as apply_lora() did (grow only), so the
+        # checkpoint's embedding shape matches before PEFT loads it.
         actual_emb_size = self.model.get_input_embeddings().weight.shape[0]
         tokenizer_size = len(self.tokenizer)
-        if tokenizer_size != actual_emb_size:
+        if tokenizer_size > actual_emb_size:
             logger.info(
                 f"load_lora: resizing token embeddings {actual_emb_size} -> {tokenizer_size}"
             )
             self.model.resize_token_embeddings(tokenizer_size)
 
         from peft import PeftModel
-        self.model = PeftModel.from_pretrained(self.model, path)
-        logger.info(f"LoRA adapters loaded from {path}")
+        if trainable and getattr(self.config.model, "use_qlora", False):
+            from peft import prepare_model_for_kbit_training
+            self.model = prepare_model_for_kbit_training(self.model)
+        self.model = PeftModel.from_pretrained(self.model, path, is_trainable=trainable)
+        logger.info(f"LoRA adapters loaded from {path} (trainable={trainable})")
+        if trainable:
+            return
 
         # ── Inference mode ───────────────────────────────────────
         # PeftModel.from_pretrained() loads in inference mode by

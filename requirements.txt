@@ -1,15 +1,15 @@
-# VLA Web Agent — Pinned Dependencies
-# Compatible with Qwen2-VL multimodal training + LoRA (pure bfloat16)
+# VLA Web Agent — Dependencies
+# Qwen3-VL (and Qwen2-VL baseline) multimodal training + LoRA / QLoRA.
+# torch and numpy are lower-bounded only, so preinstalled builds
+# (e.g. on Kaggle) are kept instead of being replaced.
 
-torch>=2.1.0,<2.5.0
-transformers>=4.45.0,<4.48.0
-peft>=0.12.0,<0.15.0
-accelerate>=0.34.0,<0.37.0
-qwen-vl-utils>=0.0.8
+torch>=2.3
+transformers>=4.57.0,<5.0    # 4.57 adds Qwen3-VL
+peft>=0.17.0
+accelerate>=1.1.0
 Pillow>=10.0
-numpy>=1.24,<2.0
-datasets>=2.14
-pyarrow>=21.0,<22    # newer pyarrow needs NumPy 2, which conflicts with numpy<2.0 above
+numpy>=1.24
+datasets>=2.19
 pyyaml>=6.0
 tqdm>=4.65
 
@@ -19,7 +19,7 @@ beautifulsoup4>=4.12
 lxml>=4.9
 
 # 4-bit QLoRA (Linux/Windows with CUDA)
-bitsandbytes>=0.43
+bitsandbytes>=0.45
 
 # Groq cloud backend (--backend groq) and .env loading
 groq>=0.9

@@ -15,7 +15,12 @@ import yaml
 
 @dataclass
 class ModelConfig:
-    name: str = "Qwen/Qwen2-VL-2B-Instruct"
+    # Any Qwen-VL loadable with AutoModelForImageTextToText.
+    # Baseline: "Qwen/Qwen2-VL-2B-Instruct"
+    name: str = "Qwen/Qwen3-VL-2B-Instruct"
+    dtype: str = "auto"                 # auto = bf16 where supported, fp16 on T4
+    attn_implementation: str = "sdpa"
+    use_fast_processor: bool = False
     max_new_tokens: int = 256
     temperature: float = 0.1
     top_p: float = 0.9
@@ -30,14 +35,16 @@ class ModelConfig:
                                   "gate_proj", "up_proj", "down_proj"]
     )
     quantization_bits: int = 4
+    lora_vision_merger: bool = True     # also adapt the vision-language merger
     action_types: List[str] = field(
         default_factory=lambda: ["CLICK", "TYPE", "SELECT", "SCROLL"]
     )
-    # Image resolution limits for Qwen2-VL processor
-    # 200704 = 256 * 28 * 28 → ~450 vision tokens (after 2×2 merge)
-    # Must fit within 2048 budget alongside 64 candidates (~960 tokens)
-    image_min_pixels: int = 43904      # 56 * 28 * 28 — ~150 vision tokens min
-    image_max_pixels: int = 200704     # 256 * 28 * 28 — ~450 vision tokens max
+    # Screenshot size in LM vision tokens (after the 2x2 merge). Pixels are
+    # derived per backbone: tokens * (patch * merge)^2, i.e. 28^2 for
+    # Qwen2-VL and 32^2 for Qwen3-VL, so prompt length stays the same.
+    # Must fit within the 2048 budget alongside 64 candidates (~960 tokens).
+    image_min_tokens: int = 56
+    image_max_tokens: int = 256
 
 
 @dataclass
@@ -52,8 +59,6 @@ class TrainingConfig:
     warmup_ratio: float = 0.1
     max_grad_norm: float = 1.0
     seed: int = 42
-    fp16: bool = False
-    bf16: bool = True
     save_every_n_epochs: int = 1
     checkpoint_dir: str = "checkpoints"
     logging_steps: int = 10
