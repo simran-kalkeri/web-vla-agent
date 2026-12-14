@@ -16,7 +16,7 @@ import yaml
 @dataclass
 class ModelConfig:
     # Any Qwen-VL loadable with AutoModelForImageTextToText.
-    # Baseline: "Qwen/Qwen2-VL-2B-Instruct"
+    # e.g. "Qwen/Qwen3-VL-4B-Instruct" for a larger model.
     name: str = "Qwen/Qwen3-VL-2B-Instruct"
     dtype: str = "auto"                 # auto = bf16 where supported, fp16 on T4
     attn_implementation: str = "sdpa"

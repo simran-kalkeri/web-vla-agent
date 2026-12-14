@@ -124,7 +124,7 @@ class VLAAgent:
         self._subgoals: List[str] = []
 
     def load_model(self, checkpoint: Optional[str] = None) -> None:
-        """Load the VLA model (local Qwen2-VL) or initialise Groq backend."""
+        """Load the VLA model (local Qwen3-VL) or initialise Groq backend."""
         if self.backend == "groq":
             from models.groq_model import GroqModel
             self.model = GroqModel(config=self.config)
@@ -950,7 +950,7 @@ def main():
         choices=["local", "groq"],
         help=(
             "Inference backend.  "
-            "'local' loads Qwen2-VL on this machine (needs GPU+RAM).  "
+            "'local' loads Qwen3-VL on this machine (needs GPU+RAM).  "
             "'groq' routes through the Groq API (needs GROQ_API_KEY, zero local GPU)."
         ),
     )

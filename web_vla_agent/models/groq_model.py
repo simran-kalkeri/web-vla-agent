@@ -152,7 +152,7 @@ class GroqModel:
         (a literal string) for image content blocks.  We ignore that value and
         always use the actual `image` PIL object passed from generate().
 
-        Qwen2-VL format::
+        Qwen-VL chat format::
 
             {"role": "user", "content": [
                 {"type": "image", "image": "screenshot_placeholder"},

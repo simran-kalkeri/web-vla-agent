@@ -1,6 +1,8 @@
 # Web VLA Agent
 
-End-to-end multimodal web automation agent built on Qwen2-VL.
+End-to-end multimodal web automation agent built on Qwen3-VL-2B.
+
+These are the package-level notes. For results, the Kaggle runner and the project overview, see the [main README](../README.md) and the [project site](https://simran-kalkeri.github.io/web-vla-agent/).
 
 This project trains and runs a Vision-Language Action (VLA) agent that reads a web page (DOM + screenshot), understands a natural language task, predicts the next UI action as JSON, executes the action in a browser, and repeats until task completion.
 
@@ -32,7 +34,7 @@ The agent:
 1. Opens a browser page.
 2. Extracts interactable elements from DOM as numbered candidates.
 3. Builds a prompt with task + candidates + action history + screenshot.
-4. Uses Qwen2-VL to generate one JSON action.
+4. Uses Qwen3-VL (with LoRA adapters) to generate one JSON action.
 5. Validates and executes that action (`CLICK`, `TYPE`, `SELECT`, or `SCROLL`).
 6. Repeats for multiple steps.
 
@@ -50,7 +52,7 @@ Core pipeline:
 
 1. **Data loader** (`data/mind2web_loader.py`) loads `osunlp/Multimodal-Mind2Web` and prepares candidate-based examples.
 2. **Prompt builder** (`models/prompt_builder.py`) creates strict prompts that force JSON action output.
-3. **Model wrapper** (`models/vla_model.py`) loads Qwen2-VL, applies LoRA, and runs generation/loss.
+3. **Model wrapper** (`models/vla_model.py`) loads Qwen3-VL, applies LoRA, and runs generation/loss.
 4. **Action decoder** (`models/action_decoder.py`) parses model text into valid action JSON.
 5. **Browser env** (`environment/playwright_env.py`) executes actions and extracts next state.
 6. **Failure + uncertainty modules** (`memory/failure_detector.py`, `models/uncertainty.py`) guard against loops and low-confidence outputs.
@@ -69,7 +71,7 @@ web_vla_agent/
     dom_serializer.py         # DOM serialization
     playwright_env.py         # Browser environment
   models/
-    vla_model.py              # Qwen2-VL wrapper + LoRA + generation
+    vla_model.py              # Qwen3-VL wrapper + LoRA + generation
     prompt_builder.py         # Prompt construction
     action_decoder.py         # JSON parsing/validation
     uncertainty.py            # Confidence and regeneration logic
@@ -96,9 +98,9 @@ web_vla_agent/
 Minimum:
 
 - Python 3.10+
-- PyTorch-compatible GPU recommended (CUDA)
+- PyTorch-compatible GPU recommended (CUDA). A free Kaggle T4 is enough; see `scripts/kaggle/run.py`
 - Internet access to download:
-  - Hugging Face model (`Qwen/Qwen2-VL-2B-Instruct` by default)
+  - Hugging Face model (`Qwen/Qwen3-VL-2B-Instruct` by default)
   - Dataset (`osunlp/Multimodal-Mind2Web`)
 - Playwright browser binaries for live browser mode
 
@@ -235,7 +237,7 @@ Examples:
 python -m inference.run_agent --url "https://www.google.com" --task "Search for weather in New York" --device cuda
 
 # With fine-tuned LoRA checkpoint
-python -m inference.run_agent --url "https://example.com" --task "Open the contact page" --checkpoint checkpoints_v2/stage1_epoch5 --device cuda
+python -m inference.run_agent --url "https://example.com" --task "Open the contact page" --checkpoint checkpoints_v2/stage1_epoch2 --device cuda
 ```
 
 ## Evaluation
@@ -314,7 +316,7 @@ python -m playwright install chromium
 Reduce these in config:
 
 - `training.max_seq_length`
-- `model.image_max_pixels`
+- `model.image_max_tokens`
 - effective batch size (`batch_size * gradient_accumulation_steps`)
 
 ### 3) Slow setup due to model/dataset download

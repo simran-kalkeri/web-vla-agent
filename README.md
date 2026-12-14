@@ -4,9 +4,11 @@
 
 Web VLA Agent looks at a live web page (screenshot + DOM), reads a task such as *"Search for Python tutorials"*, picks the right element from a numbered list of candidates, and emits one JSON action (`CLICK`, `TYPE`, `SELECT`, `SCROLL`, `STOP`). It then executes that action in a Playwright-controlled browser and repeats until the task is done.
 
-The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen3-VL-2B-Instruct with LoRA/QLoRA; Qwen2-VL-2B-Instruct is kept as a baseline) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
+The problem it addresses: scripted browser automation breaks whenever a site changes, and text-only LLM agents miss visual layout cues. This project fine-tunes a multimodal model (Qwen3-VL-2B-Instruct with LoRA/QLoRA) on human web demonstrations from [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), and also offers a cloud backend (a Groq-hosted vision model) so the agent can run without a local GPU.
 
 **Headline result:** after fine-tuning on about 2,000 demonstration steps on a free Kaggle T4, step success on unseen Mind2Web tasks rises from 6.0% to 51.4%, and the model's confidence starts to separate right from wrong answers (AUROC 0.66 to 0.91). See [Results](#results).
+
+**Project site:** [simran-kalkeri.github.io/web-vla-agent](https://simran-kalkeri.github.io/web-vla-agent/) shows how one step works, a recorded run you can step through, and the results as interactive charts.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -58,7 +60,7 @@ flowchart LR
 ```
 
 ### Model and training
-- **Backbone**: `Qwen/Qwen3-VL-2B-Instruct` (set by `model.name`; `Qwen/Qwen2-VL-2B-Instruct` works as a baseline), fine-tuned with LoRA; 4-bit NF4 QLoRA via bitsandbytes is on by default (`r=16`, `alpha=32`, `dropout=0.05`, targets `q/k/v/o_proj`, `gate/up/down_proj` and the vision-language merger).
+- **Backbone**: `Qwen/Qwen3-VL-2B-Instruct` (set by `model.name`), fine-tuned with LoRA; 4-bit NF4 QLoRA via bitsandbytes is on by default (`r=16`, `alpha=32`, `dropout=0.05`, targets `q/k/v/o_proj`, `gate/up/down_proj` and the vision-language merger).
 - **Multi-stage imitation learning** on Multimodal-Mind2Web:
   - *Stage 1*: single-step imitation (state to next action).
   - *Stage 2*: multi-step trajectories with ground-truth action history (teacher forcing), resumed from a Stage 1 checkpoint.
@@ -152,7 +154,7 @@ Step-by-step screenshots from multi-task runs are saved by the agent and a few a
 
 File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 
-> A demo video or GIF can be added here.
+The [project site](https://simran-kalkeri.github.io/web-vla-agent/) has the full Wikipedia run as a step-through, plus an animated example of one step.
 
 ---
 
@@ -162,7 +164,7 @@ File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 |---|---|
 | **Frontend** | None (command-line tool) |
 | **Backend** | Python 3.10+, asyncio, Playwright (Chromium), BeautifulSoup4 + lxml |
-| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, Hugging Face Datasets; Qwen3-VL-2B-Instruct (Qwen2-VL-2B-Instruct baseline); optional Groq API (`qwen/qwen3.8-27b`) and sentence-transformers |
+| **ML / AI** | PyTorch, Hugging Face Transformers, PEFT (LoRA), bitsandbytes (4-bit QLoRA), Accelerate, Hugging Face Datasets; Qwen3-VL-2B-Instruct; optional Groq API (`qwen/qwen3.8-27b`) and sentence-transformers |
 | **Database** | None |
 | **Tools & DevOps** | YAML config + dataclasses, structured JSON-lines logging, optional Weights & Biases, pytest, ruff, setuptools (`pyproject.toml`) |
 
@@ -174,6 +176,7 @@ File names follow `step_<n>_<ACTION>_c<candidate>.png`.
 web-vla-agent/
 ├── README.md
 ├── requirements.txt               # Pinned core ML dependencies
+├── docs/                          # Project site (GitHub Pages): index.html + assets/
 └── web_vla_agent/                 # Project root (run commands from here)
     ├── main.py                    # Prints the available commands
     ├── pyproject.toml             # Package metadata, dependencies, console scripts
@@ -374,7 +377,7 @@ Results are saved to `--output` (default `evaluation_results.json`), together wi
 
 `scripts/kaggle/run.py` runs any command on a free Kaggle T4 from your machine: it pushes a **private** kernel that clones this repo at a git ref, installs it, runs your commands from `web_vla_agent/`, then downloads `/kaggle/working/out` to `kaggle_runs/<job>/`.
 
-One-time setup: `pip install kaggle`, verify your phone number on Kaggle (needed for GPU and internet), and save an API token (kaggle.com > Settings > API > Create New Token) as `~/.kaggle/kaggle.json`.
+One-time setup: `pip install kaggle`, verify your phone number on Kaggle (needed for GPU and internet), and save an API token (kaggle.com > Settings > API > Create New Token) as `~/.kaggle/kaggle.json` (or, for the newer tokens, as `~/.kaggle/access_token`).
 
 ```bash
 cd web_vla_agent
@@ -442,7 +445,9 @@ The smoke tests cover imports, config loading, DOM serialization, the mock brows
 
 ## Deployment
 
-There is no deployment configuration (Dockerfile, CI or cloud config) in the repository. General guidance:
+The [project site](https://simran-kalkeri.github.io/web-vla-agent/) is a static page in `docs/`, served by GitHub Pages from the `main` branch. Its numbers come from `results/table1/`; after adding results, regenerate them with `python scripts/build_site_data.py`.
+
+There is no deployment configuration (Dockerfile, CI or cloud config) for the agent itself. General guidance:
 
 - **Training** is best run on a single CUDA GPU machine or cloud GPU instance. Install the dependencies above, then run the training commands; checkpoints are written to `training.checkpoint_dir`.
 - **Running the agent** on a server needs Playwright's Chromium (`python -m playwright install --with-deps chromium` on Linux) and `environment.headless: true` in the config.

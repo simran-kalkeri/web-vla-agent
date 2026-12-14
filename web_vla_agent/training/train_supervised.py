@@ -18,7 +18,7 @@ Data flow:
   → {input_ids, attention_mask, pixel_values, image_grid_thw, labels}
   → model.compute_loss()
 
-CRITICAL: The Qwen2-VL processor MUST be called ONCE for the entire batch.
+CRITICAL: The Qwen-VL processor MUST be called ONCE for the entire batch.
 Per-sample processor calls corrupt the internal pixel_values ↔ image_grid_thw
 mapping and produce garbage grid values that overflow the vision encoder.
 
@@ -200,7 +200,7 @@ def multimodal_collate_fn(batch, processor, prompt_builder, max_seq_length=2048)
     # Strategy: find the assistant turn in the tokenized output and mask
     # everything BEFORE the assistant's JSON content with -100.
     #
-    # Qwen2-VL chat template format:
+    # Qwen-VL chat template format:
     #   <|im_start|>system\n...<|im_end|>\n
     #   <|im_start|>user\n...<|im_end|>\n
     #   <|im_start|>assistant\n{"action":...}<|im_end|>\n

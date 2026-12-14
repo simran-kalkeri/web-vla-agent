@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web VLA Agent: a small model that uses websites</title>
+<meta name="description" content="A fine-tuned Qwen3-VL-2B that reads a web page, picks the right element and acts. Step success on unseen Mind2Web tasks rises from 6.0% to 51.4% after training on a free Kaggle GPU.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+<script>
+  (function () {
+    var t = localStorage.getItem("vla-theme");
+    if (t) document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">47</span>Web VLA Agent</a>
+    <nav aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#results">Results</a>
+      <a href="#training">Training</a>
+      <a href="#run">Run it</a>
+      <a href="#limits">Limits</a>
+    </nav>
+    <div class="actions">
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch to dark theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+      <a class="icon-btn" href="https://github.com/simran-kalkeri/web-vla-agent" aria-label="Source code on GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.2 1.78 1.2 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <h1><span class="el" data-n="0">Read the page.</span> <span class="el" data-n="1">Pick the element.</span> <span class="el" data-n="2">Act.</span></h1>
+      <p class="lede">A small vision-language model that looks at a web page, its screenshot and its structure, reads a task, chooses one of up to 64 numbered elements, and returns one action that a real browser carries out. <strong>Fine-tuning Qwen3-VL-2B on a free Kaggle GPU lifts step success on unseen tasks from 6.0% to 51.4%.</strong></p>
+      <div class="cta">
+        <a class="btn primary" href="#results">See the results</a>
+        <a class="btn" href="#run">Run it yourself</a>
+      </div>
+      <dl class="facts">
+        <div><dt>Model</dt><dd>Qwen3-VL-2B + LoRA</dd></div>
+        <div><dt>Trained on</dt><dd>Multimodal-Mind2Web</dd></div>
+        <div><dt>Compute</dt><dd>One free Kaggle T4</dd></div>
+        <div><dt>Browser</dt><dd>Playwright</dd></div>
+      </dl>
+    </div>
+
+    <div class="demo">
+      <div class="tasks" role="group" aria-label="Pick a task for the agent">
+        <button type="button" data-task="0" aria-pressed="true">Search for machine learning books</button>
+        <button type="button" data-task="1" aria-pressed="false">Add the second book to the cart</button>
+        <button type="button" data-task="2" aria-pressed="false">Sort the books by price</button>
+      </div>
+      <div class="browser">
+        <div class="browser-top" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="url">lantern-books.example/shop</span></div>
+        <div class="page" id="page" aria-hidden="true">
+          <div class="shop-head">
+            <a class="shop-logo cand" data-n="0">Lantern Books</a>
+            <a class="shop-cart cand" data-n="1">Cart (<span id="cartn">0</span>)</a>
+          </div>
+          <div class="shop-search">
+            <div class="field cand" data-n="2" id="field">Search books</div>
+            <button class="shop-btn cand" data-n="3" tabindex="-1">Search</button>
+          </div>
+          <div class="shop-sort">Sort by <span class="select cand" data-n="4" id="sortv">Most popular</span></div>
+          <div class="books">
+            <div class="book"><div class="cover"></div><b>Patterns in Data</b><span>$34</span><button class="add cand" data-n="5" tabindex="-1">Add to cart</button></div>
+            <div class="book"><div class="cover"></div><b>Learning From Examples</b><span>$21</span><button class="add cand" data-n="6" tabindex="-1">Add to cart</button></div>
+            <div class="book"><div class="cover"></div><b>The Gradient Garden</b><span>$28</span><button class="add cand" data-n="7" tabindex="-1">Add to cart</button></div>
+          </div>
+          <div class="shop-foot"><a class="cand" data-n="8">Next page</a></div>
+        </div>
+        <div class="console" aria-live="polite">
+          <div class="status" id="status">Pick a task above.</div>
+          <div class="json" id="json"></div>
+          <div class="conf" id="conf" hidden><span class="meter"><i id="meter"></i></span><span id="conftext"></span></div>
+        </div>
+      </div>
+      <p class="demo-note">An illustration on a made-up shop page, so you can watch one step. The real agent does the same on live websites, with up to 64 candidate elements and the model's real output.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="how">
+  <div class="wrap">
+    <h2>What happens in one step</h2>
+    <p class="intro">The model never writes CSS selectors or clicks coordinates. It picks a number from a shortlist the code builds, so every action maps to a real element on the page.</p>
+    <ol class="steps">
+      <li><h3>Look</h3><p>Playwright takes a screenshot and reads the page's elements, with their positions.</p></li>
+      <li><h3>Shortlist</h3><p>Up to 64 clickable or typeable elements are numbered, each with its text and position.</p></li>
+      <li><h3>Ask</h3><p>The task, the screenshot, the numbered list and the steps taken so far go into one prompt.</p></li>
+      <li><h3>Decide</h3><p>Qwen3-VL-2B with LoRA adapters answers with one JSON action and a confidence.</p></li>
+      <li><h3>Act</h3><p>The action is checked, mapped back to its element and carried out in the browser. Then it loops.</p></li>
+    </ol>
+    <div class="io">
+      <figure>
+        <figcaption>What the model reads (shortened to 3 of the 64 elements)</figcaption>
+<pre class="code"><span class="c">[screenshot of the page]</span>
+<span class="t">[USER TASK]</span>
+Search Wikipedia for Machine Learning
+
+<span class="t">[ACTION HISTORY]</span>
+No previous actions.
+
+<span class="t">[CANDIDATE ELEMENTS]</span>
+[0] INPUT "Search Wikipedia" @(0.23,0.02)
+[1] BUTTON "Search" @(0.54,0.02)
+[2] A "Donate" @(0.77,0.03)
+
+Output exactly ONE JSON action:</pre>
+      </figure>
+      <figure>
+        <figcaption>What it answers</figcaption>
+<pre class="code">{"action": "TYPE",
+ "candidate": 0,
+ "value": "Machine Learning"}</pre>
+        <p class="shot-cap">Allowed actions: <code>CLICK</code>, <code>TYPE</code>, <code>SELECT</code>, <code>SCROLL</code> and <code>STOP</code>. Answers that aren't valid JSON, or point at a missing element, are caught before anything runs.</p>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="replay">
+  <div class="wrap">
+    <h2>A recorded run on Wikipedia</h2>
+    <p class="intro">Task: search Wikipedia for "Machine Learning". These are the agent's own screenshots after each step, from a run recorded in April 2026, before the switch to Qwen3-VL.</p>
+    <div class="run">
+      <ol id="runsteps">
+        <li><button type="button" data-shot="0" aria-current="step">Start<small>Wikipedia's main page</small></button></li>
+        <li><button type="button" data-shot="1"><code>TYPE [47]</code><small>"Machine Learning" into the search box</small></button></li>
+        <li><button type="button" data-shot="2"><code>CLICK [52]</code><small>Pick the suggestion "Machine learning"</small></button></li>
+        <li><button type="button" data-shot="3"><code>CLICK [41]</code><small>Open the article</small></button></li>
+      </ol>
+      <div>
+        <div class="shot"><img id="shotimg" src="assets/run/step0.png" width="1280" height="720" alt="Wikipedia main page before the agent acts"></div>
+        <p class="shot-cap" id="shotcap">Step 0 of 3. Use the list or your arrow keys to move through the run.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="results">
+  <div class="wrap">
+    <h2>Fine-tuning is what makes it work</h2>
+    <p class="intro">Qwen3-VL-2B on 500 randomly sampled steps from each Mind2Web test split, before and after fine-tuning. Cross-Task has new tasks on known websites; Cross-Website has new websites; Cross-Domain has whole new kinds of websites.</p>
+
+    <div class="headline-figure">
+      <span class="from">6.0%</span><span class="arrow" aria-hidden="true">to</span><span class="to">51.4%</span>
+      <p>Step success on Cross-Task with the screenshot: the right element, action and typed value, all at once.</p>
+    </div>
+
+    <div class="filters" role="group" aria-label="Chart options">
+      <span class="label" id="shotlabel">Screenshot in the prompt</span>
+      <span class="seg" role="group" aria-labelledby="shotlabel">
+        <button type="button" data-img="img" aria-pressed="true">With</button>
+        <button type="button" data-img="noimg" aria-pressed="false">Without</button>
+      </span>
+      <button type="button" class="linkbtn tablebtn" id="tabletoggle" aria-expanded="false" aria-controls="resulttable">Show as a table</button>
+    </div>
+
+    <div class="charts">
+      <div class="chart">
+        <h3>Step success by test split</h3>
+        <p class="sub">Steps with no correct element in the dataset count as failures.</p>
+        <div class="legend"><span><i style="background:var(--orange)"></i>Zero-shot</span><span><i style="background:var(--blue)"></i>Fine-tuned</span></div>
+        <div class="viz" id="bars"></div>
+      </div>
+      <div class="chart">
+        <h3>When it's sure, it's usually right</h3>
+        <p class="sub">Keep only the steps the model is most confident about: how many of those are fully correct?</p>
+        <div class="viz" id="coverage"></div>
+      </div>
+    </div>
+
+    <div class="tablewrap" id="resulttable" hidden>
+      <table class="data">
+        <caption class="sub" style="text-align:left;caption-side:top;padding-bottom:.4rem">All results (%), screenshot setting as chosen above</caption>
+        <thead><tr><th>Model</th><th>Split</th><th>Element</th><th>Action type</th><th>Step success</th><th>Candidate recall</th><th>ECE</th><th>AUROC</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="notes">
+      <div><h3>The screenshot helps a little, after training</h3><p>Fine-tuned, it adds 3.2 points on Cross-Task and 2.0 on Cross-Domain, but only 0.2 on Cross-Website. Untrained, the model doesn't use it at all. With 500 steps the margin of error is about ±4.4 points, so treat this as a hint.</p></div>
+      <div><h3>New kinds of websites are hardest</h3><p>Cross-Domain trails Cross-Task by about 10 points: the model has learned the websites it trained on better than websites in general.</p></div>
+      <div><h3>Confidence became a usable signal</h3><p>Fine-tuned, a right answer outranks a wrong one 91% of the time (AUROC 0.91, up from 0.66). On its most confident fifth of steps it is right 98% of the time. It is still overconfident overall.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="training">
+  <div class="wrap">
+    <h2>Trained on one free GPU</h2>
+    <p class="intro">Everything here ran on Kaggle's free T4: a script on a laptop pushes a private notebook, waits, and downloads the results. The T4 can't do bfloat16, so the code picks float16 with gradient scaling on its own.</p>
+    <div class="train">
+      <dl class="spec">
+        <dt>Training steps</dt><dd>1,949 random steps (about a quarter of the training set)</dd>
+        <dt>Epochs</dt><dd>2, about 2.2 hours each</dd>
+        <dt>Method</dt><dd>4-bit QLoRA, rank 16, on the language model and the vision-language merger</dd>
+        <dt>Batch</dt><dd>1 step, 8 accumulated per update</dd>
+        <dt>Learning rate</dt><dd>2e-4, cosine with warm-up</dd>
+        <dt>Precision</dt><dd>float16 with gradient scaling</dd>
+        <dt>Adapter size</dt><dd>70 MB per checkpoint</dd>
+      </dl>
+      <div class="chart">
+        <h3>Training loss</h3>
+        <p class="sub">Running average within each epoch, per optimizer update. No overflow or NaN steps.</p>
+        <div class="viz" id="loss"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="run">
+  <div class="wrap">
+    <h2>Run it yourself</h2>
+    <p class="intro">Unit tests run on any laptop. The model needs a GPU; the Kaggle runner borrows one for free (a Kaggle account with a verified phone number and an API token saved in <code>~/.kaggle/</code>).</p>
+    <div class="cmds">
+      <div class="cmd">
+        <h3>Install and test</h3>
+        <p>Python 3.10 or newer. The tests need no model download.</p>
+        <div class="box"><pre class="code">git clone https://github.com/simran-kalkeri/web-vla-agent
+cd web-vla-agent
+pip install -r requirements.txt
+cd web_vla_agent
+python -m pytest -q tests</pre><button class="copy" type="button">Copy</button></div>
+      </div>
+      <div class="cmd">
+        <h3>Check the model on a Kaggle GPU</h3>
+        <p>Loads Qwen3-VL-2B, attaches LoRA, answers one Mind2Web step and runs one training step, in about 3 minutes.</p>
+        <div class="box"><pre class="code">python scripts/kaggle/run.py smoke --ref main \
+  --cmd "python scripts/smoke_backbone.py --out /kaggle/working/out/smoke.json"</pre><button class="copy" type="button">Copy</button></div>
+      </div>
+      <div class="cmd">
+        <h3>Reproduce the results</h3>
+        <p>Fine-tune (about 4.5 hours), score both models on all splits with and without the screenshot (about 1 and 1.5 hours), then build the tables from the downloaded results.</p>
+        <div class="box"><pre class="code">python scripts/kaggle/run.py train-s1 --ref main --cmd \
+  "python -m training.train_supervised --stage 1 --streaming --shuffle-seed 42 \
+   --max-samples 2000 --epochs 2 --output-dir /kaggle/working/out/ckpt"
+
+python scripts/kaggle/run.py eval-zeroshot --ref main --cmd \
+  "python scripts/run_eval_suite.py --tag zeroshot --max-samples 500 --out /kaggle/working/out"
+
+python scripts/kaggle/run.py eval-finetuned --ref main --input-job train-s1 --cmd \
+  'python scripts/run_eval_suite.py --tag finetuned --max-samples 500 --out /kaggle/working/out \
+   --checkpoint "$(dirname "$(find /kaggle/input -path "*stage1_epoch2/adapter_config.json" | head -1)")"'
+
+cp kaggle_runs/eval-*/*.json* results/table1/
+python scripts/make_results_table.py</pre><button class="copy" type="button">Copy</button></div>
+      </div>
+      <div class="cmd">
+        <h3>Drive a real browser</h3>
+        <p>Runs the agent on a live site with the fine-tuned adapter on a GPU. Add <code>--backend groq</code> to use a cloud model instead (needs a Groq API key).</p>
+        <div class="box"><pre class="code">python -m inference.run_agent --task "Search Wikipedia for Machine Learning" \
+  --url https://en.wikipedia.org --device cuda --checkpoint path/to/stage1_epoch2</pre><button class="copy" type="button">Copy</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="limits">
+  <div class="wrap">
+    <h2>Known limits</h2>
+    <p class="intro">Worth knowing before comparing these numbers with anything else.</p>
+    <ul class="limits">
+      <li><h3>Not the leaderboard setup</h3><p>Each step offers the correct element plus up to 63 others from the dataset. Published Mind2Web systems first rank all elements with a separate model, so their numbers aren't directly comparable.</p></li>
+      <li><h3>One run, one seed</h3><p>A single fine-tune on a quarter of the training data, scored on 500 steps per split. Differences under about 4 points may be noise.</p></li>
+      <li><h3>Clicks can pass through popups</h3><p>The browser clicks elements through JavaScript, which works even when a popup covers them. Real mouse clicks are planned before any robustness testing.</p></li>
+      <li><h3>About 5% of steps can't be solved</h3><p>In 4.8 to 6.6% of sampled steps the dataset has no correct element at all. They count as failures, which caps every score at 93 to 95%.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="block" id="next">
+  <div class="wrap">
+    <h2>Next: noticing its own mistakes</h2>
+    <p class="intro">The confidence result points to the next step: an agent that checks itself when it's unsure, without a separate orchestrator.</p>
+    <ol class="next">
+      <li><h3>Know when it might be wrong</h3><p>Score every candidate, not only the chosen one, and correct the overconfidence.</p></li>
+      <li><h3>Look again</h3><p>When unsure, re-ask among the top few elements or zoom into that part of the screenshot.</p></li>
+      <li><h3>Check the effect</h3><p>Real clicks, then confirm the element was hit and the page changed as expected.</p></li>
+      <li><h3>Recover</h3><p>Feed a short failure label back to the model and let it pick the fix, learned in training.</p></li>
+    </ol>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Web VLA Agent by <a href="https://github.com/simran-kalkeri">Simran Kalkeri</a>. MIT licence.</span>
+    <span>Data: <a href="https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web">Multimodal-Mind2Web</a>. Model: <a href="https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct">Qwen3-VL-2B-Instruct</a>.</span>
+  </div>
+</footer>
+
+<div class="tip" id="tip" role="presentation"></div>
+<script src="assets/data.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

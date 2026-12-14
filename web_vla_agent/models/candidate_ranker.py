@@ -5,7 +5,7 @@ Ranks DOM candidates by semantic similarity to the task instruction
 using a lightweight sentence-transformer model. Falls back to word
 overlap if sentence-transformers is unavailable.
 
-The ranker runs on CPU to keep the GPU free for Qwen2-VL.
+The ranker runs on CPU to keep the GPU free for the VLM.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class CandidateRanker:
     # 22M params, 80ms per batch on CPU, good enough for ranking
 
     def __init__(self, device: str = "cpu"):
-        # Load on CPU — keep GPU free for Qwen2-VL
+        # Load on CPU — keep GPU free for the VLM
         self._model = None
         self.device = device
 

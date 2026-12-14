@@ -2,7 +2,7 @@
 Core VLA Model — Qwen-VL Multimodal Transformer.
 
 End-to-end multimodal web agent using a Qwen-VL backbone
-(default Qwen3-VL-2B-Instruct; Qwen2-VL-2B-Instruct is kept as a baseline).
+(default Qwen3-VL-2B-Instruct; Qwen2-VL checkpoints also load).
 All tokens (task, DOM, action history, screenshot patches) fully cross-attend.
 
 Architecture:

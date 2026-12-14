@@ -4,7 +4,7 @@
 
 model:
   # Multimodal VLM backbone (any Qwen-VL loadable with AutoModelForImageTextToText).
-  # Baseline for comparison: "Qwen/Qwen2-VL-2B-Instruct"
+  # Other Qwen-VL sizes load the same way, e.g. "Qwen/Qwen3-VL-4B-Instruct".
   name: "Qwen/Qwen3-VL-2B-Instruct"
   dtype: "auto"                 # bfloat16 where supported, float16 on T4 / older GPUs
   attn_implementation: "sdpa"

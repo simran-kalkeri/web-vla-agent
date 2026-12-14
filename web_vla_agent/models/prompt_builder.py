@@ -1,7 +1,7 @@
 """
 Prompt Builder for VLA Web Agent — Candidate-Based.
 
-Constructs multimodal prompts for the Qwen2-VL backbone:
+Constructs multimodal prompts for the Qwen3-VL backbone:
   [SYSTEM] → agent role + action space + grounding rules
   [USER]   → task + candidate list + action history + screenshot
 
@@ -240,7 +240,7 @@ class PromptBuilder:
         dom_context: str = "",
     ) -> List[Dict[str, Any]]:
         """
-        Build chat-format messages for Qwen2-VL.
+        Build chat-format messages for Qwen3-VL.
 
         Returns list of message dicts compatible with the chat template.
         """
@@ -318,7 +318,7 @@ class PromptBuilder:
         dom_context: str = "",
     ) -> Dict[str, Any]:
         """
-        Build Qwen2-VL chat messages for multimodal training.
+        Build Qwen-VL chat messages for multimodal training.
 
         Returns a dict with:
           - "messages_with_target": full conversation including assistant target
