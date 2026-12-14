@@ -247,6 +247,73 @@
     }).join("");
   }
 
+  /* accuracy among the X% most confident steps, zero-shot vs fine-tuned */
+  function drawCoverage() {
+    var host = $("#coverage"); host.innerHTML = "";
+    var z = D.coverage["zeroshot_" + state.shot], f = D.coverage["finetuned_" + state.shot];
+    var W = Math.max(300, host.clientWidth), H = 268, L = 40, R = 92, T = 12, B = 30;
+    var narrow = W < 520;
+    var x = function (v) { return L + (W - L - R) * (v - 5) / 95; };
+    var y = function (v) { return T + (H - T - B) * (1 - v / 100); };
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", tabindex: 0,
+      "aria-label": "Share of steps fully correct, keeping only the most confident ones. Use the arrow keys to read values." }, host);
+    var g = el("g", { "class": "grid" }, svg);
+    [0, 25, 50, 75, 100].forEach(function (v) {
+      el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v) }, g);
+      text(svg, L - 8, y(v) + 4, v + "%", "tick", "end");
+    });
+    [5, 25, 50, 75, 100].forEach(function (v) {
+      text(svg, x(v), H - 8, v === 5 ? "top 5%" : v === 100 ? "all" : v + "%", "tick", "middle");
+    });
+    var surface = css("--page");
+    var series = [{ name: "Fine-tuned", color: css("--blue"), pts: f }, { name: "Zero-shot", color: css("--orange"), pts: z }];
+    series.forEach(function (s) {
+      el("polyline", { points: s.pts.map(function (p) { return x(p[0]) + "," + y(p[1]); }).join(" "), fill: "none",
+        stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+      var last = s.pts[s.pts.length - 1];
+      el("circle", { cx: x(last[0]), cy: y(last[1]), r: 4.5, fill: s.color, stroke: surface, "stroke-width": 2 }, svg);
+      text(svg, x(last[0]) + 9, y(last[1]) + 4, s.name, "endlab");
+    });
+    // call out the 20% point, joined to the line by a leader
+    var p20 = f[3], ly = y(p20[1]) + (narrow ? 66 : 46);
+    el("circle", { cx: x(p20[0]), cy: y(p20[1]), r: 4.5, fill: css("--blue"), stroke: surface, "stroke-width": 2 }, svg);
+    el("line", { x1: x(p20[0]), x2: x(p20[0]), y1: y(p20[1]) + 7, y2: ly - 13, stroke: css("--ink-2"), "stroke-width": 1 }, svg);
+    if (narrow) {
+      text(svg, x(5), ly, p20[1].toFixed(1) + "% right on its", "endlab");
+      text(svg, x(5), ly + 16, "most confident 20%", "endlab");
+    } else {
+      text(svg, x(p20[0]) - 4, ly, p20[1].toFixed(1) + "% right on its most confident 20%", "endlab");
+    }
+    // crosshair and tooltip, by mouse or arrow keys
+    var cross = el("line", { "class": "cross", y1: T, y2: H - B, opacity: 0 }, svg);
+    var dots = series.map(function (s) { return el("circle", { r: 4.5, fill: s.color, stroke: surface, "stroke-width": 2, opacity: 0 }, svg); });
+    var idx = 3;
+    function at(i) {
+      idx = Math.max(0, Math.min(f.length - 1, i));
+      var px = x(f[idx][0]);
+      cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
+      series.forEach(function (s, k) { dots[k].setAttribute("cx", px); dots[k].setAttribute("cy", y(s.pts[idx][1])); dots[k].setAttribute("opacity", 1); });
+      showTip("<b>Most confident " + f[idx][0] + "% of steps</b><br>" +
+        '<span class="sw" style="background:' + css("--blue") + '"></span>Fine-tuned ' + pct(f[idx][1]) + " right<br>" +
+        '<span class="sw" style="background:' + css("--orange") + '"></span>Zero-shot ' + pct(z[idx][1]) + " right",
+        px, y(f[idx][1]), host);
+    }
+    function off() { cross.setAttribute("opacity", 0); dots.forEach(function (d) { d.setAttribute("opacity", 0); }); hideTip(); }
+    var hit = el("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", function (e) {
+      var r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, best = 0;
+      f.forEach(function (p, i) { if (Math.abs(x(p[0]) - mx) < Math.abs(x(f[best][0]) - mx)) best = i; });
+      at(best);
+    });
+    hit.addEventListener("mouseleave", off);
+    svg.addEventListener("focus", function () { at(idx); });
+    svg.addEventListener("blur", off);
+    svg.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight") { e.preventDefault(); at(idx + 1); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); at(idx - 1); }
+    });
+  }
+
   function fillTable() {
     var rows = [];
     MODELS.forEach(function (m) {
@@ -264,7 +331,7 @@
     b.addEventListener("click", function () {
       state.shot = b.getAttribute("data-img");
       $$("[data-img]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
-      drawBars(); drawCalib(); fillTable(); syncURL();
+      drawBars(); drawCoverage(); drawCalib(); fillTable(); syncURL();
     });
   });
   var tt = $("#tabletoggle");
@@ -337,7 +404,7 @@
     });
   });
 
-  function drawAll() { drawStrip(); drawBars(); drawCalib(); fillTable(); drawLoss(); }
+  function drawAll() { drawStrip(); drawBars(); drawCoverage(); drawCalib(); fillTable(); drawLoss(); }
   var rz, lastW = window.innerWidth;
   window.addEventListener("resize", function () {
     if (window.innerWidth === lastW) return;           // ignore mobile toolbar height changes

@@ -219,10 +219,17 @@ if (el) { el.click(); return true; }</pre>
         <div class="viz" id="bars"></div>
       </div>
       <div class="chart">
-        <h3>Its confidence started to mean something</h3>
-        <p class="sub">Averaged over the three splits, zero-shot then fine-tuned.</p>
-        <div class="calib" id="calib"></div>
+        <h3>When it’s sure, it’s usually right</h3>
+        <p class="sub">Keep only the steps the model is most confident about: how many of those are fully correct?</p>
+        <div class="legend"><span><i style="background:var(--orange)"></i>Zero-shot</span><span><i style="background:var(--blue)"></i>Fine-tuned</span></div>
+        <div class="viz" id="coverage"></div>
       </div>
+    </div>
+
+    <div class="calib-block">
+      <h3>Its confidence started to mean something</h3>
+      <p class="sub">Averaged over the three splits, zero-shot then fine-tuned.</p>
+      <div class="calib" id="calib"></div>
     </div>
 
     <div class="tablewrap" id="resulttable" hidden>

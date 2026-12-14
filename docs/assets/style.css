@@ -221,11 +221,15 @@ pre.code .t { color: var(--blue); }
 .viz .hit:focus { outline: none; }
 .viz .cross { stroke: var(--rule-strong); stroke-width: 1; }
 
-.calib { display: grid; gap: 1.1rem; }
-.calib .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--rule); }
-.calib .row:last-child { border-bottom: 0; }
+.calib-block { margin-top: 2.75rem; }
+.calib-block h3 { margin-bottom: .2rem; }
+.calib-block .sub { color: var(--ink-2); font-size: .92rem; margin: 0 0 1.1rem; }
+.calib { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.1rem 2rem; }
+.calib .row { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .25rem; padding-top: .9rem; border-top: 1px solid var(--rule); }
+@media (max-width: 860px) { .calib { grid-template-columns: 1fr; } }
 .calib .name { font-weight: 600; }
-.calib .nums { white-space: nowrap; }
+.calib .nums { white-space: nowrap; font-size: 1.35rem; color: var(--ink-2); }
+.calib .nums b { color: var(--ink); }
 .calib .nums .was { color: var(--ink-2); }
 .calib .nums b { font-weight: 700; }
 .calib .what { grid-column: 1 / -1; color: var(--ink-2); font-size: .92rem; }
