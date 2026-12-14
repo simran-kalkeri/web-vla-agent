@@ -73,7 +73,8 @@ def username() -> str:
     )
 
 
-def push(job: str, ref: str, commands: list[str], playwright: bool, kdir: Path) -> str:
+def push(job: str, ref: str, commands: list[str], playwright: bool, kdir: Path,
+         inputs: list[str] | None = None) -> str:
     slug = f"web-vla-{job}".lower()
     kernel_id = f"{username()}/{slug}"
     if kdir.exists():
@@ -87,7 +88,9 @@ def push(job: str, ref: str, commands: list[str], playwright: bool, kdir: Path) 
         "language": "python", "kernel_type": "script",
         "is_private": True, "enable_gpu": True, "enable_tpu": False,
         "enable_internet": True, "machine_shape": "NvidiaTeslaT4",
-        "dataset_sources": [], "competition_sources": [], "kernel_sources": [],
+        "dataset_sources": [], "competition_sources": [],
+        # earlier jobs whose outputs this job reads, mounted under /kaggle/input
+        "kernel_sources": [f"{username()}/web-vla-{j}".lower() for j in (inputs or [])],
     }, indent=2), encoding="utf-8")
     r = kaggle("kernels", "push", "-p", str(kdir))
     print(r.stdout.strip())
@@ -128,6 +131,8 @@ def main():
     ap.add_argument("--cmd", action="append", default=[], help="command to run (repeatable)")
     ap.add_argument("--playwright", action="store_true", help="install Chromium for live-browser jobs")
     ap.add_argument("--dest", default=None, help="where to download outputs (default kaggle_runs/<job>)")
+    ap.add_argument("--input-job", action="append", default=[],
+                    help="mount the outputs of an earlier job (e.g. train-s1) under /kaggle/input")
     ap.add_argument("--no-wait", action="store_true")
     ap.add_argument("--download-only", action="store_true")
     args = ap.parse_args()
@@ -137,7 +142,8 @@ def main():
     if not args.download_only:
         if not args.cmd:
             raise SystemExit("give at least one --cmd")
-        kernel_id = push(args.job, args.ref, args.cmd, args.playwright, dest / "_kernel")
+        kernel_id = push(args.job, args.ref, args.cmd, args.playwright, dest / "_kernel",
+                         inputs=args.input_job)
         if args.no_wait:
             return
         ok = wait(kernel_id)
