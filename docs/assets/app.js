@@ -252,7 +252,6 @@
     var host = $("#coverage"); host.innerHTML = "";
     var z = D.coverage["zeroshot_" + state.shot], f = D.coverage["finetuned_" + state.shot];
     var W = Math.max(300, host.clientWidth), H = 268, L = 40, R = 92, T = 12, B = 30;
-    var narrow = W < 520;
     var x = function (v) { return L + (W - L - R) * (v - 5) / 95; };
     var y = function (v) { return T + (H - T - B) * (1 - v / 100); };
     var svg = el("svg", { viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", tabindex: 0,
@@ -275,15 +274,12 @@
       text(svg, x(last[0]) + 9, y(last[1]) + 4, s.name, "endlab");
     });
     // call out the 20% point, joined to the line by a leader
-    var p20 = f[3], ly = y(p20[1]) + (narrow ? 66 : 46);
+    var p20 = f[3], ly = y(p20[1]) + 46;
     el("circle", { cx: x(p20[0]), cy: y(p20[1]), r: 4.5, fill: css("--blue"), stroke: surface, "stroke-width": 2 }, svg);
     el("line", { x1: x(p20[0]), x2: x(p20[0]), y1: y(p20[1]) + 7, y2: ly - 13, stroke: css("--ink-2"), "stroke-width": 1 }, svg);
-    if (narrow) {
-      text(svg, x(5), ly, p20[1].toFixed(1) + "% right on its", "endlab");
-      text(svg, x(5), ly + 16, "most confident 20%", "endlab");
-    } else {
-      text(svg, x(p20[0]) - 4, ly, p20[1].toFixed(1) + "% right on its most confident 20%", "endlab");
-    }
+    var cx = Math.max(L + 6, x(p20[0]) - 60);      // keep clear of the y-axis labels
+    text(svg, cx, ly, p20[1].toFixed(1) + "% right on its", "endlab");
+    text(svg, cx, ly + 16, "most confident 20%", "endlab");
     // crosshair and tooltip, by mouse or arrow keys
     var cross = el("line", { "class": "cross", y1: T, y2: H - B, opacity: 0 }, svg);
     var dots = series.map(function (s) { return el("circle", { r: 4.5, fill: s.color, stroke: surface, "stroke-width": 2, opacity: 0 }, svg); });
