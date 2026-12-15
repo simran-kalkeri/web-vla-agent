@@ -5,12 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Web VLA Agent: a small model that uses websites</title>
 <meta name="description" content="Qwen3-VL-2B fine-tuned on Mind2Web on a free Kaggle GPU. Step success on unseen tasks rises from 6.0% to 51.4%, and its confidence learns to tell right answers from wrong ones.">
-<meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#151a24" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#0b0c2a">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=3">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css?v=4">
 <script>
   (function () {
     var t = localStorage.getItem("vla-theme");
@@ -44,23 +43,47 @@
 
 <main id="main">
 <section class="hero" id="top">
-  <div class="wrap">
+  <svg class="grid-bg" aria-hidden="true"><defs><pattern id="px" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none"/></pattern></defs><rect width="100%" height="100%" fill="url(#px)"/></svg>
+  <div class="wrap hero-grid">
     <div class="hero-head">
+      <p class="hero-tag"><span>Qwen3-VL-2B</span><span>LoRA</span><span>Mind2Web</span><span>Playwright</span></p>
       <h1>It gets half the steps right, and mostly knows which half.</h1>
       <p class="lede">A 2-billion-parameter vision-language model that looks at a web page, reads a task and picks one of up to 64 numbered elements to act on. Fine-tuning Qwen3-VL-2B on a free Kaggle GPU lifts step success on unseen Mind2Web tasks from <strong>6.0% to 51.4%</strong>, and its confidence starts to separate right answers from wrong ones.</p>
-    </div>
-    <div class="byline">
-      <span class="who">By <b>Simran Kalkeri</b></span>
-      <div class="cta">
-        <a class="btn primary" href="https://github.com/simran-kalkeri/web-vla-agent">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.2 1.78 1.2 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
-          Code
-        </a>
-        <a class="btn" href="#results">Results</a>
-        <a class="btn" href="#reproduce">Reproduce</a>
+      <div class="byline">
+        <div class="cta">
+          <a class="btn primary" href="#gate-section">Try the confidence cut</a>
+          <a class="btn ghost" href="https://github.com/simran-kalkeri/web-vla-agent">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.2 1.78 1.2 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+            Code
+          </a>
+        </div>
+        <span class="who">By <b>Simran Kalkeri</b></span>
       </div>
     </div>
+    <figure class="eye" id="eye">
+      <div class="eye-bar"><i></i><i></i><i></i><span class="url">en.wikipedia.org/wiki/Main_Page</span></div>
+      <div class="eye-view">
+        <img class="eye-shot" src="assets/run/step0.png" width="1280" height="720" alt="">
+        <img class="eye-shot after" src="assets/run/step1.png" width="1280" height="720" alt="">
+        <div class="scan" aria-hidden="true"></div>
+        <div class="marks" id="marks" aria-hidden="true"></div>
+      </div>
+      <div class="eye-term">
+        <p><span class="who-says">task</span>Search Wikipedia for Machine Learning</p>
+        <p class="out"><span class="who-says">model</span><code id="eye-out"></code><span class="caret" aria-hidden="true"></span></p>
+      </div>
+      <ol class="eye-phases" id="eye-phases" aria-hidden="true"><li>Look</li><li>Shortlist</li><li>Ask</li><li>Decide</li><li>Act</li></ol>
+      <figcaption class="visually-hidden">The agent's view of Wikipedia: it numbers the elements it can use, reads the task and answers with one JSON action, TYPE into candidate 0, the search box. Real screenshots from a recorded run; candidate numbers from the prompt builder's output for this page.</figcaption>
+    </figure>
+  </div>
+</section>
 
+<section class="block gate-section" id="gate-section">
+  <div class="wrap">
+    <div class="gate-head">
+      <h2>Slide the confidence cut across 1,419 real test steps</h2>
+      <p class="intro">Each square is one step from the Mind2Web test splits, most confident first. Act only on the steps above the cut and hand the rest back: the fine-tuned model is right on most of what it keeps.</p>
+    </div>
     <div class="gate" id="gate">
       <div class="gate-controls">
         <span class="seg" role="group" aria-label="Model">
@@ -145,7 +168,7 @@ Output exactly ONE JSON action:</pre>
           <h3>Decide, with a confidence</h3>
           <p>Qwen3-VL-2B with LoRA adapters writes one JSON action. The probability of each token it writes is kept, and their average in log space becomes the step’s confidence.</p>
 <pre class="code" translate="no">{"action": "TYPE", "candidate": 0, "value": "Machine Learning"}</pre>
-          <p class="formula">confidence = exp( mean log-probability of the answer’s tokens )<br><span style="color:var(--ink-2);font-size:.92rem">A model that is sure of every token scores close to 1. This is the number the slider at the top of the page cuts on.</span></p>
+          <p class="formula">confidence = exp( mean log-probability of the answer’s tokens )<br><span style="color:var(--ink-2);font-size:.92rem;display:block;margin-top:.3rem">A model that is sure of every token scores close to 1. This is the number the slider at the top of the page cuts on.</span></p>
           <p class="source">Source: <code translate="no">VLAModel.generate()</code> in <a href="https://github.com/simran-kalkeri/web-vla-agent/blob/main/web_vla_agent/models/vla_model.py"><code translate="no">models/vla_model.py</code></a>, using the raw logits so sampling filters can’t flatten them.</p>
         </div>
 
@@ -355,7 +378,8 @@ python scripts/make_results_table.py</pre><button class="copy" type="button">Cop
 </footer>
 
 <div class="tip" id="tip" role="presentation"></div>
-<script src="assets/data.js?v=3"></script>
-<script src="assets/app.js?v=3"></script>
+<script src="assets/data.js?v=4"></script>
+<script src="assets/app.js?v=4"></script>
+<script src="assets/eye.js?v=4"></script>
 </body>
 </html>
