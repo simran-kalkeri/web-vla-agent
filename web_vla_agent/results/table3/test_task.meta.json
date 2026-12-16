@@ -1,0 +1,10 @@
+{
+  "split": "test_task",
+  "checkpoint": "/home/drive4/simran_webvla/ckpt/stage1_epoch2",
+  "sampled": 500,
+  "evaluated": 472,
+  "perms": 4,
+  "screenshot": true,
+  "shuffle_seed": 42,
+  "model": "Qwen/Qwen3-VL-2B-Instruct"
+}
