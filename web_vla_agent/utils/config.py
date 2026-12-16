@@ -96,6 +96,24 @@ class UncertaintyConfig:
 
 
 @dataclass
+class ChecksConfig:
+    """Self-correcting grounding in live runs (inference/action_checks.py)."""
+    enabled: bool = True
+    # Re-ask with shuffled candidates when the answer's confidence is below this.
+    # 0.95 is the median confidence of the fine-tuned model on Mind2Web (Table 3),
+    # so about half the steps get re-asked; 0 turns re-asking off.
+    revote_below: float = 0.95
+    revote_passes: int = 4
+    # Elements to give up on per step before stopping the step.
+    max_retries: int = 2
+    # Switch to another element only if the model is at least this sure of it;
+    # otherwise stop the step and report what blocked it.
+    reground_min_conf: float = 0.95
+    # Time for the page to react before the after-action check (ms).
+    settle_ms: int = 400
+
+
+@dataclass
 class EvaluationConfig:
     splits: List[str] = field(
         default_factory=lambda: ["test_task", "test_website", "test_domain"]
@@ -127,6 +145,7 @@ class VLAConfig:
     data: DataConfig = field(default_factory=DataConfig)
     environment: EnvironmentConfig = field(default_factory=EnvironmentConfig)
     uncertainty: UncertaintyConfig = field(default_factory=UncertaintyConfig)
+    checks: ChecksConfig = field(default_factory=ChecksConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     groq: GroqConfig = field(default_factory=GroqConfig)
@@ -134,7 +153,7 @@ class VLAConfig:
 
 _CONFIG_TYPES = (
     ModelConfig, TrainingConfig, DataConfig, EnvironmentConfig,
-    UncertaintyConfig, EvaluationConfig, LoggingConfig, GroqConfig,
+    UncertaintyConfig, ChecksConfig, EvaluationConfig, LoggingConfig, GroqConfig,
 )
 
 

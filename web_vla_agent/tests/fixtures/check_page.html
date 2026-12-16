@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Test shop</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  .row { margin: 14px 0; }
+  #banner-wrap { position: relative; display: inline-block; }
+  #banner { position: absolute; inset: -6px; background: rgba(40,40,40,.9); color: #fff; }
+  #gone { display: none; }
+</style>
+</head>
+<body>
+  <h1>Test shop</h1>
+  <p id="status">Cart: 0 items</p>
+
+  <div class="row"><button data-backend-node-id="1" id="add">Add to cart</button></div>
+  <div class="row"><span id="banner-wrap"><button data-backend-node-id="2" id="behind">Checkout</button>
+      <div id="banner">We use cookies</div></span></div>
+  <div class="row"><button data-backend-node-id="3" disabled>Pay now</button></div>
+  <div class="row"><button data-backend-node-id="4" id="gone">Hidden offer</button></div>
+  <div class="row"><button data-backend-node-id="5">Apply coupon</button></div>
+  <div class="row"><button data-backend-node-id="6" id="trusted">Save for later</button></div>
+  <div class="row"><input data-backend-node-id="7" id="search" placeholder="Search products"></div>
+  <div class="row"><input data-backend-node-id="8" id="guarded" placeholder="Gift message"></div>
+  <div class="row"><select data-backend-node-id="9" id="size">
+      <option>Small</option><option>Medium</option><option>Large</option></select></div>
+  <div class="row"><a data-backend-node-id="10" href="missing.html">Old offers</a></div>
+
+<script>
+  let n = 0;
+  document.getElementById('add').addEventListener('click', () => {
+    document.getElementById('status').textContent = 'Cart: ' + (++n) + ' items';
+  });
+  document.getElementById('behind').addEventListener('click', () => {
+    document.getElementById('status').textContent = 'Checking out';
+  });
+  // Responds only to real pointer events, like many custom widgets.
+  document.getElementById('trusted').addEventListener('click', (e) => {
+    if (e.isTrusted) document.getElementById('status').textContent = 'Saved for later';
+  });
+  // Clears anything not typed by a real keyboard, like a controlled input.
+  document.getElementById('guarded').addEventListener('input', (e) => {
+    if (!e.isTrusted) e.target.value = '';
+  });
+</script>
+</body>
+</html>

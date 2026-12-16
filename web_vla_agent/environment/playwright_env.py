@@ -588,6 +588,104 @@ class BrowserEnvironment:
         delta = -amount if direction == "up" else amount
         await self._page.mouse.wheel(0, delta)
 
+    # ── Checks around actions (see inference/action_checks.py) ──
+
+    async def inspect_element(self, element_id: int) -> Dict[str, Any]:
+        """What the element with this node_id is like now (scrolls it into view)."""
+        from inference.action_checks import INSPECT_JS
+        if self.use_mock:
+            el = next((e for e in self._mock_state("").dom_elements
+                       if e.get("node_id") == element_id), None)
+            if el is None:
+                return {"found": False}
+            attrs = el.get("attributes", {})
+            tag = el.get("tag", "")
+            return {
+                "found": True, "tag": tag, "type": attrs.get("type", ""),
+                "text": " ".join(str(v) for v in [el.get("text", ""), attrs.get("placeholder", ""),
+                                                  attrs.get("aria-label", ""), attrs.get("name", "")] if v),
+                "visible": True, "covered": False, "covered_by": "", "disabled": False,
+                "editable": tag in ("input", "textarea"), "options": [],
+            }
+        assert self._page is not None
+        try:
+            return await self._page.evaluate(INSPECT_JS, element_id)
+        except Exception as e:
+            return {"found": False, "error": str(e)}
+
+    async def page_signature(self, element_id: int = -1, settle_ms: int = 0) -> Dict[str, Any]:
+        """A small fingerprint of the page and of one element, to tell whether an action did anything."""
+        from inference.action_checks import SIGNATURE_JS
+        if self.use_mock:
+            st = self._mock_state("")
+            return {"url": st.url, "title": st.page_title, "text_hash": self._step_count,
+                    "text_len": 0, "html_len": len(st.dom_tree), "n_elements": len(st.dom_elements),
+                    "active": "", "dialogs": 0, "target": None}
+        assert self._page is not None
+        if settle_ms:
+            await self._page.wait_for_timeout(settle_ms)
+        try:
+            return await self._page.evaluate(SIGNATURE_JS, element_id)
+        except Exception as e:   # page navigating away mid-read
+            return {"url": self._page.url, "error": str(e), "target": None}
+
+    async def redo_trusted(self, action: WebAction) -> bool:
+        """Repeat an action with real mouse and keyboard events instead of DOM calls.
+
+        Some pages ignore a script's el.click() or el.value= (they listen for
+        trusted pointer or key events). Returns False if Playwright refuses,
+        for example because another element would receive the click.
+        """
+        if self.use_mock:
+            return True
+        from inference.action_checks import HANDLE_JS
+        assert self._page is not None
+        try:
+            handle = await self._page.evaluate_handle(HANDLE_JS, action.element_id)
+            el = handle.as_element()
+            if el is None:
+                return False
+            if action.action == "CLICK":
+                await el.click(timeout=3000)
+            elif action.action == "TYPE":
+                await el.click(timeout=3000)
+                await self._page.keyboard.press("Control+A")
+                await self._page.keyboard.press("Delete")
+                await self._page.keyboard.type(action.value, delay=20)
+            elif action.action == "SELECT":
+                try:
+                    await el.select_option(label=action.value, timeout=3000)
+                except Exception:
+                    await el.select_option(value=action.value, timeout=3000)
+            else:
+                return False
+            try:
+                await self._page.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return False
+
+    async def dismiss_overlay(self) -> None:
+        """Press Escape, which closes most dialogs, menus and banners."""
+        if self.use_mock or self._page is None:
+            return
+        try:
+            await self._page.keyboard.press("Escape")
+            await self._page.wait_for_timeout(200)
+        except Exception:
+            pass
+
+    async def go_back(self) -> None:
+        """Leave a page an action should not have led to."""
+        if self.use_mock or self._page is None:
+            return
+        try:
+            await self._page.go_back(wait_until="domcontentloaded", timeout=self.timeout)
+        except Exception:
+            pass
+
     # ── Mock mode ────────────────────────────────────────────
 
     def _mock_state(self, url: str = "mock://page") -> BrowserState:

@@ -72,6 +72,40 @@ flowchart LR
 - **`local`**: Qwen3-VL on your machine (CPU or CUDA), optionally with a trained LoRA checkpoint.
 - **`groq`**: drop-in cloud backend using the Groq API (default model `qwen/qwen3.8-27b`; Groq retires models often, so override it with `--groq-model` or `groq.model` if needed); screenshots are sent as base64 images. No local GPU required.
 
+### Self-correcting grounding in live runs
+Every real action is checked before and after it runs (`inference/action_checks.py`, on by default; `checks.enabled: false` turns it off):
+- **Before:**
+  - the element must still be the one the model picked (same tag and text);
+  - it must be visible, enabled and not covered by another element;
+  - it must be the right kind: a text field for TYPE, or a dropdown that has the option for SELECT.
+- **After:** the page must respond.
+  - Typed text must be in the field, and the chosen option must be selected.
+  - A click must change something: the URL, title, text, page structure, an element's state, or focus moving into a field.
+  - A click that lands on a 404 or error page counts as a failure, and the agent goes back.
+- **Repair:**
+  - A click or typing with no effect is redone once with real mouse and keyboard events, because some pages ignore script events.
+  - A covered element gets one Escape press to close the overlay.
+- **Re-grounding:** if the element still fails, the model is asked again without it. Its new answer is used only if its confidence is at least 0.95; otherwise the task stops with the reason, for example `Blocked: 'Checkout': covered (covered by div#banner)`. Repeating the last successful action with no effect counts as already done.
+- **Re-asking when unsure:** an answer with confidence below 0.95 (the fine-tuned model's median on Mind2Web) is asked four more times with the candidates shuffled, and the majority answer is used. This is the gated vote from Table 3.
+
+Each step's result records the checks (`checks`), the action actually executed (`executed`), its confidence and whether it was re-asked.
+
+**Checked on a real browser.** `tests/fixtures/check_page.html` contains 12 traps:
+- a button under a cookie banner;
+- disabled and hidden buttons;
+- a button with no handler, and one that ignores script clicks;
+- a field that clears script typing;
+- a dropdown, including an option it doesn't have;
+- typing into a button;
+- a link to a 404 page.
+
+In headless Chromium, `tests/test_action_checks_live.py` confirms that every trap is caught or repaired as intended.
+
+With the fine-tuned model on four tasks on the same page:
+- The checks repaired the script-proof button and the guarded field.
+- "Go to checkout" stopped with the cookie banner named as the reason, instead of clicking other buttons.
+- The model never chose STOP, so it repeated finished actions until the step limit. Mind2Web has no "task done" step to learn it from. Deciding when a task is finished is not solved here.
+
 ### Robustness and safety
 - **Token-level uncertainty**: average log-probability threshold (`-2.0`) and beam disagreement trigger up to 2 regenerations (local backend; Groq does not expose log-probs).
 - **Failure detector**: stale page state, error pages (404/500/"not found"), repeating action loops, and step timeouts.
@@ -237,7 +271,8 @@ web-vla-agent/
     │   └── evaluate.py            # Offline metrics on Mind2Web splits
     ├── inference/
     │   ├── run_agent.py           # Run the agent on one URL + task
-    │   └── run_tasks.py           # Run a JSON list of tasks sequentially
+    │   ├── run_tasks.py           # Run a JSON list of tasks sequentially
+    │   └── action_checks.py       # Checks before and after each live action
     ├── memory/
     │   └── failure_detector.py    # Loop / stale-state / error-page detection
     ├── utils/
@@ -482,6 +517,13 @@ python -m tests.test_lora_targets
 
 The smoke tests cover imports, config loading, DOM serialization, the mock browser environment, prompt building, action decoding, uncertainty, the failure detector and candidate-format alignment between training and inference.
 
+`tests/test_action_checks.py` covers the action checks and the agent's recovery with a scripted page and model. `tests/test_action_checks_live.py` runs the checks on the trap page in headless Chromium. It is skipped unless Playwright's browser is installed:
+
+```bash
+pip install playwright && python -m playwright install chromium-headless-shell
+pytest -q tests/test_action_checks_live.py
+```
+
 ---
 
 ## Deployment
@@ -514,7 +556,7 @@ Contributions are welcome.
 - Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
 - Fine-tune on the **full training set** and over several seeds, and run **Stage 2** (multi-step) training.
 - Evaluate with the standard Mind2Web **candidate-ranking** setup so results compare with published work.
-- Use the confidence signal and answer agreement (Table 3) for **self-checking and recovery** during live runs.
+- Measure the live checks on a **multi-page test shop** (task success with and without them), and teach the model a **STOP** action so it knows when a task is done.
 - Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
 - Add CI to run the smoke tests on every push.
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import random
 import time
 from typing import Any, Dict, List, Optional
@@ -32,6 +33,7 @@ from models.action_decoder import ActionDecoder
 from models.prompt_builder import PromptBuilder
 from models.uncertainty import TokenUncertainty
 from environment.playwright_env import BrowserEnvironment, BrowserState, WebAction
+from inference.action_checks import postcheck, precheck
 from memory.failure_detector import FailureDetector, FailureType
 from utils.config import VLAConfig, load_config
 from PIL import Image, ImageDraw
@@ -115,6 +117,8 @@ class VLAAgent:
 
         # S6 FIX: Initialize _scroll_attempts in __init__
         self._scroll_attempts = 0
+        # (node_id, action, value) of the last action that passed its checks
+        self._last_done = None
 
         # I2: Optional semantic candidate ranker
         self._candidate_ranker = None
@@ -181,6 +185,7 @@ class VLAAgent:
 
         # S6 FIX: Reset scroll attempts at task start
         self._scroll_attempts = 0
+        self._last_done = None
 
         # Start browser and navigate
         await self.env.start()
@@ -323,20 +328,40 @@ class VLAAgent:
                     state = new_state
                     continue
 
-                # Map candidate index → node_id for execution
-                web_action = self._candidate_to_web_action(action, candidates)
-                if web_action is None:
+                # Map candidate index → node_id and execute. With checks on,
+                # the action is checked before and after, and a failed one is
+                # repaired or re-grounded on another element.
+                if self.config.checks.enabled:
+                    new_state, check_log, action = await self._execute_checked(
+                        state, task, candidates, action,
+                    )
+                    action_result["checks"] = check_log
+                    action_result["executed"] = action
+                else:
+                    web_action = self._candidate_to_web_action(action, candidates)
+                    new_state = None
+                    if web_action is not None:
+                        logger.info(f"Executing: {web_action.to_history_string()}")
+                        new_state = await self.env.step(web_action)
+                if new_state is None and action_result.get("checks"):
+                    # Every element the model was sure of failed its checks:
+                    # stop and say why instead of guessing further.
+                    return self._make_result(
+                        success=False,
+                        steps=step_results,
+                        start_time=start_time,
+                        url=state.url,
+                        error="Blocked: " + self._describe_checks(action_result["checks"]),
+                    )
+                if new_state is None:
                     auto_scrolled = await self._auto_scroll_fallback(state)
                     if auto_scrolled:
                         state = await self.env.extract_state()
-                        logger.info("  Auto-scrolled (bad candidate fallback)")
+                        logger.info("  Auto-scrolled (no element could take the action)")
                     else:
-                        logger.warning("Could not map candidate to DOM element")
+                        logger.warning("No candidate element could take the action")
                     continue
 
-                logger.info(f"Executing: {web_action.to_history_string()}")
-
-                new_state = await self.env.step(web_action)
                 logger.info(
                     f"  → Page: {new_state.page_title} URL: {new_state.url}"
                 )
@@ -408,6 +433,7 @@ class VLAAgent:
         self,
         state: BrowserState,
         task: str = "",
+        verbose: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Build a filtered, scored candidate list from browser state.
@@ -540,6 +566,8 @@ class VLAAgent:
             c["candidate_index"] = i
 
         # Debug: print candidate summary for verification
+        if not verbose:
+            return candidates
         print("\n===== CANDIDATES =====")
         for c in candidates:
             attrs = c.get("attributes", {})
@@ -724,11 +752,15 @@ class VLAAgent:
         candidates: List[Dict[str, Any]],
         screenshot_override: Optional[Image.Image] = None,
         subgoal_context: str = "",
+        verbose: bool = True,
+        allow_revote: bool = True,
     ) -> Dict[str, Any]:
         """
         Generate and validate an action for the current state.
 
-        Uses uncertainty estimation and regeneration if needed.
+        Uses uncertainty estimation and regeneration if needed. With checks
+        on, a valid answer below checks.revote_below confidence is re-asked
+        with shuffled candidates and decided by vote.
         """
         # Use annotated screenshot if provided
         screenshot_to_use = screenshot_override or state.screenshot
@@ -755,20 +787,21 @@ class VLAAgent:
         # Debug: print full prompt for verification
         num_cands = len(candidates)
         img_size = screenshot_to_use.size if screenshot_to_use else None
-        print(f"  [DEBUG] Candidates: {num_cands}, Screenshot: {img_size}")
-        print(f"  [DEBUG] Sampling: temperature=0.2, top_p=0.9, max_new_tokens=64")
+        if verbose:
+            print(f"  [DEBUG] Candidates: {num_cands}, Screenshot: {img_size}")
+            print(f"  [DEBUG] Sampling: temperature=0.2, top_p=0.9, max_new_tokens=64")
 
-        # Print the text prompt the model will see
-        text_prompt = self.prompt_builder.build_text_prompt(
-            task=task,
-            candidates=candidates,
-            action_history=state.action_history,
-            extra_context=extra_context,
-            dom_context=dom_context,
-        )
-        print(f"\n===== FULL PROMPT =====")
-        print(text_prompt)
-        print(f"=======================\n")
+            # Print the text prompt the model will see
+            text_prompt = self.prompt_builder.build_text_prompt(
+                task=task,
+                candidates=candidates,
+                action_history=state.action_history,
+                extra_context=extra_context,
+                dom_context=dom_context,
+            )
+            print(f"\n===== FULL PROMPT =====")
+            print(text_prompt)
+            print(f"=======================\n")
 
         # Generate with log probabilities
         start = time.time()
@@ -783,7 +816,8 @@ class VLAAgent:
         latency_ms = (time.time() - start) * 1000
 
         logger.info(f"  Generated: {result['text'][:200]}")
-        print(f"  [DEBUG] Raw model output: {result['text'][:300]}")
+        if verbose:
+            print(f"  [DEBUG] Raw model output: {result['text'][:300]}")
         logger.info(f"  Avg log prob: {result.get('avg_log_prob', 0):.3f}")
 
         # Parse and validate
@@ -824,14 +858,194 @@ class VLAAgent:
             print(f"  Invalid action: {error}")
             print(f"  Raw output was: {result['text'][:200]}")
 
+        confidence = math.exp(result.get("avg_log_prob", 0) or 0)
+        revoted = False
+        cfg = self.config.checks
+        if (allow_revote and cfg.enabled and is_valid and action is not None
+                and confidence < cfg.revote_below and cfg.revote_passes > 0
+                and str(action.get("action", "")).upper() in ("CLICK", "TYPE", "SELECT")
+                and isinstance(action.get("candidate"), int)
+                and 0 <= action["candidate"] < num_cands):
+            logger.info(f"  Confidence {confidence:.2f} < {cfg.revote_below}: re-asking")
+            action = await self._revote(state, task, candidates, action, confidence,
+                                        subgoal_context=subgoal_context)
+            revoted = True
+
         return {
             "action": action if is_valid else None,
             "raw_output": result["text"],
             "avg_log_prob": result.get("avg_log_prob", 0),
+            "confidence": confidence,
+            "revoted": revoted,
             "latency_ms": latency_ms,
             "is_valid": is_valid,
             "error": error if not is_valid else "",
         }
+
+    async def _execute_checked(
+        self,
+        state: BrowserState,
+        task: str,
+        candidates: List[Dict[str, Any]],
+        action: Dict[str, Any],
+    ):
+        """Execute one action with checks before and after it.
+
+        Before: the element must still be the one the model picked and be able
+        to take the action (see inference/action_checks.precheck).
+        After: the page must respond (postcheck). A click or typing that had no
+        effect is redone once with real mouse and keyboard events. A covered
+        element gets one Escape press to close the overlay.
+
+        If the element still fails, it is dropped and the model is asked again
+        over the remaining candidates, up to checks.max_retries times, but its
+        new answer is used only if it is confident (checks.reground_min_conf);
+        otherwise the step stops rather than clicking something unrelated.
+        Repeating the last successful action with no effect counts as already
+        done, not as a failure.
+
+        Returns (new state or None if nothing worked, check log, executed action).
+        """
+        cfg = self.config.checks
+        log: List[Dict[str, Any]] = []
+        excluded: set = set()
+        for attempt in range(cfg.max_retries + 1):
+            web_action = self._candidate_to_web_action(action, candidates)
+            if web_action is None:
+                log.append({"attempt": attempt, "pre": {"ok": False, "reason": "bad-candidate"}})
+                return None, log, action
+            cand = candidates[action["candidate"]]
+            entry: Dict[str, Any] = {
+                "attempt": attempt, "action": web_action.action,
+                "node_id": web_action.element_id, "element": str(cand.get("text", ""))[:60],
+            }
+            info = await self.env.inspect_element(web_action.element_id)
+            pre = precheck(action, cand, info)
+            if pre.reason == "covered":
+                await self.env.dismiss_overlay()
+                info = await self.env.inspect_element(web_action.element_id)
+                retry = precheck(action, cand, info)
+                entry["escape"] = retry.to_dict()
+                if retry.ok:
+                    pre = retry
+            entry["pre"] = pre.to_dict()
+            done_key = (web_action.element_id, web_action.action, web_action.value.strip().lower())
+            if pre.ok:
+                logger.info(f"Executing: {web_action.to_history_string()}")
+                before = await self.env.page_signature(web_action.element_id)
+                new_state = await self.env.step(web_action)
+                if new_state.error:
+                    entry["post"] = {"ok": False, "reason": "action-error", "detail": new_state.error}
+                    log.append(entry)
+                    return new_state, log, action      # the loop handles env errors
+                after = await self.env.page_signature(web_action.element_id, settle_ms=cfg.settle_ms)
+                post = postcheck(action, before, after)
+                entry["post"] = post.to_dict()
+                if not post.ok and post.reason in ("no-effect", "value-not-set", "option-not-selected"):
+                    if await self.env.redo_trusted(web_action):
+                        after = await self.env.page_signature(web_action.element_id, settle_ms=cfg.settle_ms)
+                        post = postcheck(action, before, after)
+                    entry["repair"] = post.to_dict()
+                if post.ok:
+                    log.append(entry)
+                    self._last_done = done_key
+                    if "repair" in entry:
+                        new_state = await self.env.extract_state()
+                    return new_state, log, action
+                if post.reason == "no-effect" and done_key == self._last_done:
+                    # The same click just worked; doing it again changes nothing.
+                    entry["repeat"] = True
+                    log.append(entry)
+                    return await self.env.extract_state(), log, action
+                if post.reason == "error-page":
+                    await self.env.go_back()
+            log.append(entry)
+            logger.info(f"  Check failed ({entry.get('post', entry['pre'])['reason']}) on "
+                        f"{web_action.action} node {web_action.element_id}")
+            if attempt == cfg.max_retries:
+                break
+
+            state = await self.env.extract_state()
+            if pre.reason in ("missing", "changed"):
+                # The page changed under us: node ids are stale, start from a fresh list.
+                excluded.clear()
+                candidates = self._build_candidates_from_state(state, task=task, verbose=False)
+            else:
+                excluded.add(web_action.element_id)
+                candidates = [dict(c) for c in candidates if c.get("node_id") not in excluded]
+                for i, c in enumerate(candidates):
+                    c["candidate_index"] = i
+            if not candidates:
+                break
+            res = await self._generate_action(state, task, candidates,
+                                              verbose=False, allow_revote=False)
+            action = res.get("action")
+            if not action or str(action.get("action", "")).upper() not in ("CLICK", "TYPE", "SELECT"):
+                break
+            if res.get("confidence", 0) < cfg.reground_min_conf:
+                log.append({"attempt": attempt + 1, "stop": "unsure of another element",
+                            "confidence": round(res.get("confidence", 0), 3)})
+                break
+        return None, log, action
+
+    @staticmethod
+    def _describe_checks(log: List[Dict[str, Any]]) -> str:
+        """One line per failed attempt, e.g. "'Checkout': covered (covered by div#banner)"."""
+        parts = []
+        for e in log:
+            if "stop" in e:
+                parts.append(f"{e['stop']} (confidence {e.get('confidence')})")
+                continue
+            r = e.get("repair") or e.get("post") or e.get("pre") or {}
+            if r and not r.get("ok", True):
+                parts.append(f"'{e.get('element', '')}': {r.get('reason')}"
+                             + (f" ({r['detail']})" if r.get("detail") else ""))
+        return "; ".join(parts) or "no element could take the action"
+
+    async def _revote(
+        self,
+        state: BrowserState,
+        task: str,
+        candidates: List[Dict[str, Any]],
+        first: Dict[str, Any],
+        first_conf: float,
+        subgoal_context: str = "",
+    ) -> Dict[str, Any]:
+        """Ask again with the candidates in other orders and take the majority answer.
+
+        Used only when the first answer's confidence is low (Table 3: voting on
+        the least confident half of steps adds 2 to 3 points of step success).
+        Ties go to the higher total confidence, then to the earlier answer.
+        """
+        def key(a, cands):
+            node = cands[a["candidate"]]["node_id"]
+            return (node, str(a.get("action", "")).upper(), str(a.get("value", "")).strip().lower())
+
+        answers = [(key(first, candidates), first_conf, first)]
+        rng = random.Random(json.dumps([c.get("node_id") for c in candidates]) + task)
+        for _ in range(self.config.checks.revote_passes):
+            shuffled = [dict(c) for c in candidates]
+            rng.shuffle(shuffled)
+            for i, c in enumerate(shuffled):
+                c["candidate_index"] = i
+            res = await self._generate_action(
+                state, task, shuffled, subgoal_context=subgoal_context,
+                verbose=False, allow_revote=False,
+            )
+            a = res.get("action")
+            if a and isinstance(a.get("candidate"), int) and 0 <= a["candidate"] < len(shuffled):
+                answers.append((key(a, shuffled), math.exp(res.get("avg_log_prob", 0) or 0), a))
+
+        tally: Dict[Any, List[float]] = {}
+        for i, (k, conf, _) in enumerate(answers):
+            t = tally.setdefault(k, [0, 0.0, i])
+            t[0] += 1
+            t[1] += conf
+        best = max(tally, key=lambda k: (tally[k][0], tally[k][1], -tally[k][2]))
+        winner = dict(next(a for k, _, a in answers if k == best))
+        winner["candidate"] = next(i for i, c in enumerate(candidates) if c["node_id"] == best[0])
+        logger.info(f"  Re-vote over {len(answers)} answers: {tally[best][0]} picked node {best[0]}")
+        return winner
 
     def _make_result(
         self,
