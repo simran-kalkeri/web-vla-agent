@@ -74,6 +74,31 @@ def strategies(rows, quantiles=(0.25, 0.5)):
     return out
 
 
+def auroc(scores, labels):
+    pos = [x for x, l in zip(scores, labels) if l]
+    neg = [x for x, l in zip(scores, labels) if not l]
+    return sum((a > b) + 0.5 * (a == b) for a in pos for b in neg) / (len(pos) * len(neg))
+
+
+def signals(rows):
+    """How well each signal separates right from wrong steps: one-call confidence
+    (for the single answer) vs how many of the passes agree (for the vote)."""
+    voted = [vote(r["passes"]) for r in rows]
+    agree = [sum(key(p) == key(v) for p in r["passes"]) for r, v in zip(rows, voted)]
+    ok_v = [step_ok(v, r) for v, r in zip(voted, rows)]
+    ok_0 = [step_ok(r["passes"][0], r) for r in rows]
+    conf = [r["passes"][0]["conf"] for r in rows]
+    k = sum(1 for g in agree if g == len(rows[0]["passes"]))
+    top = sorted(range(len(rows)), key=lambda i: -conf[i])[:k]
+    return {
+        "auroc_single_confidence": auroc(conf, ok_0),
+        "auroc_vote_agreement": auroc(agree, ok_v),
+        "unanimous_steps": k,
+        "step_success_when_unanimous": sum(o for o, g in zip(ok_v, agree) if g == len(rows[0]["passes"])) / k,
+        "step_success_most_confident_same_count": sum(ok_0[i] for i in top) / k,
+    }
+
+
 def boot_ci(diffs, n_total, boot, seed=0):
     """Paired bootstrap CI of the mean difference over all sampled steps (missing steps = 0)."""
     vals = list(diffs) + [0] * (n_total - len(diffs))
@@ -121,7 +146,7 @@ def main():
                 1 for r in split_ if r["gt_node"] in {a["node"] for a in r["passes"]}),
         }
         summary[split] = {"label": label, "sampled": n, "evaluated": len(rows),
-                          "agreement": agreement, "strategies": res}
+                          "agreement": agreement, "signals": signals(rows), "strategies": res}
 
     json.dump(summary, open(d / "table3.json", "w", encoding="utf-8"), indent=2)
 
@@ -153,6 +178,13 @@ def main():
         print(f"| {v['label']} | {a['all_passes_agree']} | {100 * a['element_acc_when_agree']:.1f}% | "
               f"{a['passes_disagree']} | {100 * a['element_acc_when_disagree']:.1f}% | "
               f"{a['target_among_picks_when_disagree']} / {a['passes_disagree']} |")
+    print()
+    print("| Split | AUROC, one-call confidence | AUROC, vote agreement | Unanimous steps | Step success: unanimous | Step success: same number of most confident single answers |")
+    print("|---|---|---|---|---|---|")
+    for v in summary.values():
+        g = v["signals"]
+        print(f"| {v['label']} | {g['auroc_single_confidence']:.2f} | {g['auroc_vote_agreement']:.2f} | {g['unanimous_steps']} | "
+              f"{100 * g['step_success_when_unanimous']:.1f}% | {100 * g['step_success_most_confident_same_count']:.1f}% |")
 
 
 if __name__ == "__main__":

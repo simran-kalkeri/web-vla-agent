@@ -106,7 +106,7 @@ The evaluation also records candidate recall and confidence calibration (ECE, AU
 
 ## Results
 
-Qwen3-VL-2B-Instruct on [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), before and after fine-tuning, with and without the screenshot. All runs were done on a free Kaggle T4 GPU; the per-step results are committed in [`web_vla_agent/results/table1/`](web_vla_agent/results/table1/) and the tables are produced by `python scripts/make_results_table.py`.
+Qwen3-VL-2B-Instruct on [Multimodal-Mind2Web](https://huggingface.co/datasets/osunlp/Multimodal-Mind2Web), before and after fine-tuning, with and without the screenshot. Tables 1 and 2 were run on a free Kaggle T4 GPU; the per-step results are committed in [`web_vla_agent/results/table1/`](web_vla_agent/results/table1/) and the tables are produced by `python scripts/make_results_table.py`.
 
 **Table 1. Next-action prediction (%)**
 
@@ -141,6 +141,39 @@ Confidence is the model's mean token probability for its answer. AUROC is the ch
 - **Training:** Stage 1 only, on 1,949 random training steps (about a quarter of the training set). QLoRA 4-bit, r=16, lr 2e-4, effective batch 8, 2 epochs, float16 on a T4; about 4.5 hours.
 - **Candidates:** each step offers the correct element plus up to 63 other elements from the dataset, shuffled (a 64-way choice). Published Mind2Web systems first rank candidates with a separate model, so these numbers are **not directly comparable** to their leaderboard.
 - Single training run and seed.
+
+**Table 3. Self-correcting grounding: asking again when unsure (step success %)**
+
+The fine-tuned model (with screenshot) answers each step once, as in Table 1. On steps where that answer's confidence is low, it answers four more times with the 64 candidates in a different order, and the most common answer wins (*vote*). No retraining is involved, and the correct answers are used only for scoring.
+
+| Strategy | Model calls per step | Cross-Task | Cross-Website | Cross-Domain |
+|---|---|---|---|---|
+| Single answer (baseline) | 1 | 48.8 | 48.2 | 46.6 |
+| Vote on the 25% least confident steps | 2 | 49.8 (+1.0) | 50.2 (+2.0) | 48.0 (+1.4) |
+| **Vote on the 50% least confident steps** | **3** | **51.4 (+2.6)** | **51.4 (+3.2)** | **48.4 (+1.8)** |
+| Vote on every step | 5 | 51.2 (+2.4) | 52.0 (+3.8) | 48.4 (+1.8) |
+| *Ablation:* shortlist re-ask on every step | 5.5 | 48.0 (−0.8) | 46.2 (−2.0) | 44.4 (−2.2) |
+
+Paired bootstrap 95% intervals for the gain of the gated vote (50%) are +0.6 to +4.8 on Cross-Task, +1.2 to +5.4 on Cross-Website and −0.4 to +4.0 on Cross-Domain. Voting on every step gives +0.2 to +4.8, +1.8 to +6.0 and −0.4 to +4.2.
+
+**Which signal says when to re-check?**
+
+| Split | AUROC, one-call confidence | AUROC, agreement of 5 answers | Steps where all 5 answers agree | Step success on those | Step success on the same number of most confident single answers |
+|---|---|---|---|---|---|
+| Cross-Task | 0.92 | 0.85 | 227 | 87.2% | 85.5% |
+| Cross-Website | 0.94 | 0.88 | 209 | 88.0% | 90.0% |
+| Cross-Domain | 0.91 | 0.87 | 213 | 87.8% | 85.4% |
+
+**What this shows**
+- **Re-asking the least confident half of steps adds 2 to 3 points of step success with no extra training, at 3 model calls per step.** The gain is significant on Cross-Task and Cross-Website. On Cross-Domain it is the same size but within noise. Voting on every step costs 5 calls and adds no more on average.
+- **The model's own confidence is the right trigger.** A single call's confidence separates right from wrong answers better than whether five reshuffled answers agree (AUROC 0.91 to 0.94 against 0.85 to 0.88). On its most confident ~45% of steps, about 85 to 90% of answers are fully correct. So the agent can decide when to check its work from one call, and spend extra calls only where they are needed.
+- **How you re-ask matters.** Showing the model only the elements it had already picked (*shortlist*) does worse than the single answer: it drops correct first answers about as often as it fixes wrong ones. Gating the shortlist to low-confidence steps only brings it to between −0.4 and +0.4.
+- **Re-asking has a ceiling.** On steps where the five answers disagree, the correct element is among them less than half the time. Those steps need a check after a real action (does the page change as expected?) rather than more votes. That is the next stage.
+
+**Setup and limits**
+- **Run:** one RTX 6000 Ada with the Table 1 epoch-2 adapter, seed-42 samples of 500 steps, and sampling at temperature 0.1. The per-step answers are in [`web_vla_agent/results/table3/`](web_vla_agent/results/table3/), and `python scripts/make_table3.py` builds the tables.
+- **The baseline was re-measured, not copied from Table 1.** Its step success differs from Table 1 by −2.6 to +4.8 points. That comes from sampling, the GPU (bfloat16 here, float16 on the T4) and the dataset loader keeping a slightly different set of steps (472, 485 and 473 here, against 476, 476 and 467). Compare rows within Table 3 only.
+- Offline only: these runs click nothing. Checking the page after real clicks is the next stage.
 
 ---
 
@@ -368,6 +401,14 @@ python -m evaluation.evaluate --backend groq --split test_task --streaming \
 
 Results are saved to `--output` (default `evaluation_results.json`), together with the backend, model and split used.
 
+Self-correcting grounding (Table 3): five answers per step with shuffled candidates, plus the shortlist; `--out` resumes if stopped.
+
+```bash
+python scripts/reground_eval.py --split test_task --checkpoint <checkpoint_dir> \
+    --max-samples 500 --shuffle-seed 42 --perms 4 --streaming --out results/table3/test_task.jsonl
+python scripts/make_table3.py --dir results/table3
+```
+
 - `--resume FILE` appends each finished sample to `FILE` and skips those samples when the command is run again, so a run that stops on an API quota can continue later.
 - Samples where the model call itself fails (rate limit, network) are reported as `api_errors` and are **not** scored as wrong answers.
 - Candidate order is seeded from `training.seed`, so repeated runs see identical inputs.
@@ -473,7 +514,7 @@ Contributions are welcome.
 - Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
 - Fine-tune on the **full training set** and over several seeds, and run **Stage 2** (multi-step) training.
 - Evaluate with the standard Mind2Web **candidate-ranking** setup so results compare with published work.
-- Use the confidence signal for **self-checking and recovery** during live runs.
+- Use the confidence signal and answer agreement (Table 3) for **self-checking and recovery** during live runs.
 - Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
 - Add CI to run the smoke tests on every push.
 
