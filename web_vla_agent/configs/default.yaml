@@ -86,8 +86,8 @@ uncertainty:
   max_regenerations: 2            # max re-generation attempts
 
 checks:
-  # Self-correcting grounding in live runs: check each action before and after
-  enabled: true
+  # Self-correcting grounding in live runs
+  enabled: true        # check each action before and after it runs, and recover
   revote_below: 0.95   # re-ask with shuffled candidates below this confidence (median on Mind2Web, Table 3); 0 = off
   revote_passes: 4
   max_retries: 2       # elements to give up on per step

@@ -73,7 +73,7 @@ flowchart LR
 - **`groq`**: drop-in cloud backend using the Groq API (default model `qwen/qwen3.8-27b`; Groq retires models often, so override it with `--groq-model` or `groq.model` if needed); screenshots are sent as base64 images. No local GPU required.
 
 ### Self-correcting grounding in live runs
-Every real action is checked before and after it runs (`inference/action_checks.py`, on by default; `checks.enabled: false` turns it off):
+Every real action is checked before and after it runs (`inference/action_checks.py`). Both parts are on by default: `checks.enabled: false` turns off the action checks, and `checks.revote_below: 0` turns off the re-asking.
 - **Before:**
   - the element must still be the one the model picked (same tag and text);
   - it must be visible, enabled and not covered by another element;
@@ -84,8 +84,12 @@ Every real action is checked before and after it runs (`inference/action_checks.
   - A click that lands on a 404 or error page counts as a failure, and the agent goes back.
 - **Repair:**
   - A click or typing with no effect is redone once with real mouse and keyboard events, because some pages ignore script events.
-  - A covered element gets one Escape press to close the overlay.
-- **Re-grounding:** if the element still fails, the model is asked again without it. Its new answer is used only if its confidence is at least 0.95; otherwise the task stops with the reason, for example `Blocked: 'Checkout': covered (covered by div#banner)`. Repeating the last successful action with no effect counts as already done.
+  - A covered element gets one Escape press to close the overlay. If it is still covered, the action is tried anyway, because it goes through the DOM, and the after-check decides.
+  - A disabled element gets one second to become enabled.
+- **Re-grounding:** if the element still fails, the model is asked again without it. Its new answer is used only if its confidence is at least 0.95; otherwise the step does nothing rather than clicking something unrelated.
+  - Elements that failed stay hidden on that page for the rest of the task, so the agent doesn't walk back into the same 404.
+  - Two blocked steps in a row end the task with the reason, for example `Blocked: 'Apply coupon': no-effect (nothing on the page changed)`.
+  - Repeating the last successful action with no effect counts as already done.
 - **Re-asking when unsure:** an answer with confidence below 0.95 (the fine-tuned model's median on Mind2Web) is asked four more times with the candidates shuffled, and the majority answer is used. This is the gated vote from Table 3.
 
 Each step's result records the checks (`checks`), the action actually executed (`executed`), its confidence and whether it was re-asked.
@@ -103,7 +107,7 @@ In headless Chromium, `tests/test_action_checks_live.py` confirms that every tra
 
 With the fine-tuned model on four tasks on the same page:
 - The checks repaired the script-proof button and the guarded field.
-- "Go to checkout" stopped with the cookie banner named as the reason, instead of clicking other buttons.
+- "Go to checkout" no longer went on to click other buttons when the checkout button was blocked.
 - The model never chose STOP, so it repeated finished actions until the step limit. Mind2Web has no "task done" step to learn it from. Deciding when a task is finished is not solved here.
 
 ### Robustness and safety
@@ -207,7 +211,36 @@ Paired bootstrap 95% intervals for the gain of the gated vote (50%) are +0.6 to 
 **Setup and limits**
 - **Run:** one RTX 6000 Ada with the Table 1 epoch-2 adapter, seed-42 samples of 500 steps, and sampling at temperature 0.1. The per-step answers are in [`web_vla_agent/results/table3/`](web_vla_agent/results/table3/), and `python scripts/make_table3.py` builds the tables.
 - **The baseline was re-measured, not copied from Table 1.** Its step success differs from Table 1 by −2.6 to +4.8 points. That comes from sampling, the GPU (bfloat16 here, float16 on the T4) and the dataset loader keeping a slightly different set of steps (472, 485 and 473 here, against 476, 476 and 467). Compare rows within Table 3 only.
-- Offline only: these runs click nothing. Checking the page after real clicks is the next stage.
+- Offline only: these runs click nothing. Table 4 measures the checks on real clicks.
+
+**Table 4. Live tasks on a small test shop: do the action checks help? (task success %)**
+
+The agent works through a real Chromium browser on the *Corner Shop*, a small shop written for this test ([`benchmarks/shop/`](web_vla_agent/benchmarks/shop/)). It does 12 tasks, such as "Add a Grey Hoodie in size Large to the cart", under five conditions. Three of them break something on purpose. Success is read from the shop's own cart and order, not from what the agent says.
+
+| Condition | No checks | Vote only | Action checks only | Both |
+|---|---:|---:|---:|---:|
+| Clean | 72.2 | 72.2 | 72.2 | 72.2 |
+| Buttons ignore script clicks | 0.0 | 0.0 | **63.9** | **63.9** |
+| Fields ignore script typing | 66.7 | 66.7 | 69.4 | 72.2 |
+| Cart link leads to a 404 | 66.7 | 66.7 | 72.2 | 72.2 |
+| Reworded labels (nothing broken) | 66.7 | 66.7 | 66.7 | 69.4 |
+| **All** | **54.4** | **54.4** | **68.9 (+14.4)** | **70.0 (+15.6)** |
+| Mean seconds per task | 3.2 | 5.2 | 5.4 | 7.4 |
+
+Each condition is 36 episodes per agent (12 tasks, 3 seeds), 720 in total. Resampling whole tasks gives 95% intervals of +8.9 to +20.0 for the action checks and +9.4 to +21.7 for both. These intervals are over tasks because the three seeds of one task are not independent.
+
+**What this shows**
+- **The action checks rescued 26 episodes and lost none.** Nine of the 12 tasks improved and none got worse.
+- **Almost all of the gain comes from one failure.** 23 of the 26 rescues are buttons that ignore script clicks, where the checks redo the click with a real mouse event. The gains on typing (1 episode) and the 404 link (2 episodes) are too small to conclude anything.
+- **The vote alone did not help here.** It won one episode, lost one, and took 2 seconds longer per task. Table 3's gain on Mind2Web did not carry over to these short tasks.
+- **Three tasks failed for every agent under every condition:** applying a coupon, placing an order, and buying the tote from start to finish. They fail in the clean shop too. On the coupon, the model presses "Apply coupon" without typing the code. The checks can repair an action that didn't work, but not a wrong plan.
+
+**Setup**
+- **Run:** one RTX 6000 Ada with the Table 1 epoch-2 adapter, at most 12 steps per task, and the same seed for all four agents. The shop's traps were built to match the failures the checks look for, so these numbers measure the repair, not how often real sites fail this way.
+- **Pilot:** a short pilot on seed 99, not counted here, led to three changes. Product names became links, failed elements stay hidden for the rest of the task, and one blocked step no longer ends a task. The setup was then fixed for seeds 0 to 2.
+- **One crash:** the run stopped at episode 222 on an unreadable model answer. That line was fixed and the run continued, keeping the finished episodes.
+- **The shop is solvable:** `tests/test_shop_live.py` completes every task under every condition with a script.
+- Every episode with its steps is in [`web_vla_agent/results/table4/`](web_vla_agent/results/table4/), and `python scripts/make_table4.py` rebuilds the table.
 
 ---
 
@@ -278,7 +311,12 @@ web-vla-agent/
     ├── utils/
     │   ├── config.py              # Dataclass config + YAML overlay (VLA_CONFIG)
     │   └── logging.py             # Console + JSONL logging, timers
+    ├── benchmarks/
+    │   ├── shop/                  # The Corner Shop, a small static test shop
+    │   └── shop_tasks.py          # Its 12 tasks, conditions and goal checks (Table 4)
     ├── scripts/
+    │   ├── shop_benchmark.py      # Live runs on the test shop (Table 4)
+    │   ├── make_table4.py         # Builds Table 4 from the episodes
     │   ├── diagnose_data.py       # Dataset inspection helper
     │   ├── smoke_backbone.py      # GPU smoke test: load, LoRA, generate, one train step
     │   └── kaggle/                # Run jobs on a Kaggle T4 from your machine
@@ -444,6 +482,13 @@ python scripts/reground_eval.py --split test_task --checkpoint <checkpoint_dir> 
 python scripts/make_table3.py --dir results/table3
 ```
 
+Live test shop (Table 4): every task, condition and agent; running it again with the same `--out` resumes. It needs Playwright's Chromium and a GPU.
+
+```bash
+python scripts/shop_benchmark.py --checkpoint <checkpoint_dir> --seeds 0 1 2 --out results/table4/episodes.jsonl
+python scripts/make_table4.py
+```
+
 - `--resume FILE` appends each finished sample to `FILE` and skips those samples when the command is run again, so a run that stops on an API quota can continue later.
 - Samples where the model call itself fails (rate limit, network) are reported as `api_errors` and are **not** scored as wrong answers.
 - Candidate order is seeded from `training.seed`, so repeated runs see identical inputs.
@@ -521,7 +566,7 @@ The smoke tests cover imports, config loading, DOM serialization, the mock brows
 
 ```bash
 pip install playwright && python -m playwright install chromium-headless-shell
-pytest -q tests/test_action_checks_live.py
+pytest -q tests/test_action_checks_live.py tests/test_shop_live.py
 ```
 
 ---
@@ -556,8 +601,8 @@ Contributions are welcome.
 - Enable the **semantic candidate ranker** and **task planner** in the default inference path and measure their effect.
 - Fine-tune on the **full training set** and over several seeds, and run **Stage 2** (multi-step) training.
 - Evaluate with the standard Mind2Web **candidate-ranking** setup so results compare with published work.
-- Measure the live checks on a **multi-page test shop** (task success with and without them), and teach the model a **STOP** action so it knows when a task is done.
-- Add a **task-level success metric** for live multi-step runs (`run_tasks.py`).
+- Teach the model multi-field forms (the coupon and order tasks in Table 4) and a **STOP** action so it knows when a task is done.
+- Measure the live checks on real websites, and add a **task-level success metric** to `run_tasks.py`.
 - Add CI to run the smoke tests on every push.
 
 ---

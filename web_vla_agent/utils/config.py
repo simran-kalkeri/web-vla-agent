@@ -98,6 +98,7 @@ class UncertaintyConfig:
 @dataclass
 class ChecksConfig:
     """Self-correcting grounding in live runs (inference/action_checks.py)."""
+    # Check each action before and after it runs, and recover when it fails.
     enabled: bool = True
     # Re-ask with shuffled candidates when the answer's confidence is below this.
     # 0.95 is the median confidence of the fine-tuned model on Mind2Web (Table 3),

@@ -24,16 +24,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import hashlib
 import math
 import random
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from models.action_decoder import ActionDecoder
 from models.prompt_builder import PromptBuilder
 from models.uncertainty import TokenUncertainty
 from environment.playwright_env import BrowserEnvironment, BrowserState, WebAction
-from inference.action_checks import postcheck, precheck
+from inference.action_checks import Check, postcheck, precheck
 from memory.failure_detector import FailureDetector, FailureType
 from utils.config import VLAConfig, load_config
 from PIL import Image, ImageDraw
@@ -119,6 +120,8 @@ class VLAAgent:
         self._scroll_attempts = 0
         # (node_id, action, value) of the last action that passed its checks
         self._last_done = None
+        # (page URL, element text) of elements that failed their checks this task
+        self._failed = set()
 
         # I2: Optional semantic candidate ranker
         self._candidate_ranker = None
@@ -151,6 +154,7 @@ class VLAAgent:
         url: str,
         task: str,
         max_steps: Optional[int] = None,
+        goal_check: Optional[Callable[[Any], Awaitable[bool]]] = None,
     ) -> Dict[str, Any]:
         """
         Execute a full web task autonomously.
@@ -163,6 +167,9 @@ class VLAAgent:
             Natural language task instruction.
         max_steps : int, optional
             Override max steps.
+        goal_check : async callable(env) -> bool, optional
+            For benchmarks: checked before every step. When it returns True the
+            task ends as a success, and the result gets "goal_reached".
 
         Returns
         -------
@@ -180,254 +187,287 @@ class VLAAgent:
         max_steps = max_steps or self.config.environment.max_steps
         start_time = time.time()
         step_results = []
-        previous_action_str = ""    # Track duplicate actions
-        duplicate_count = 0
 
         # S6 FIX: Reset scroll attempts at task start
         self._scroll_attempts = 0
         self._last_done = None
+        self._failed = set()
 
         # Start browser and navigate
         await self.env.start()
         try:
-            state = await self.env.reset(url)
-            self.failure_detector.reset()
-            prev_state_dict: dict | None = None
+            result = await self._run_loop(url, task, max_steps, start_time,
+                                          step_results, goal_check)
+            if goal_check is not None:
+                result["goal_reached"] = bool(result.get("goal_reached")) or await goal_check(self.env)
+            return result
+        finally:
+            await self.env.close()
 
-            # I5: Generate planning subgoals
-            if self._task_planner:
-                self._subgoals = self._task_planner.plan(task, url)
+    async def _run_loop(self, url, task, max_steps, start_time, step_results, goal_check):
+        """The step loop of run_task; the browser is already started."""
+        previous_action_str = ""
+        duplicate_count = 0
+        blocked_in_a_row = 0
+        state = await self.env.reset(url)
+        self.failure_detector.reset()
+        prev_state_dict: dict | None = None
 
-            # Save initial screenshot
-            if state.screenshot and self.output_dir:
-                path = self.output_dir / "step_00_initial.png"
-                state.screenshot.save(str(path))
-                print(f"  📸 Saved: {path}")
+        # I5: Generate planning subgoals
+        if self._task_planner:
+            self._subgoals = self._task_planner.plan(task, url)
 
-            logger.info(f"Task: {task}")
-            logger.info(f"URL: {url}")
-            logger.info(f"Page: {state.page_title}")
+        # Save initial screenshot
+        if state.screenshot and self.output_dir:
+            path = self.output_dir / "step_00_initial.png"
+            state.screenshot.save(str(path))
+            print(f"  📸 Saved: {path}")
 
-            for step in range(max_steps):
-                logger.info(f"\n--- Step {step + 1}/{max_steps} ---")
+        logger.info(f"Task: {task}")
+        logger.info(f"URL: {url}")
+        logger.info(f"Page: {state.page_title}")
 
-                # ── CAPTCHA detection ────────────────────────────
-                # Detect Google bot-check / reCAPTCHA pages and pause
-                # so the human can solve manually (requires headless=false).
-                captcha_paused = await self._handle_captcha_if_needed(state)
-                if captcha_paused:
-                    # Re-extract state after human solved CAPTCHA
+        for step in range(max_steps):
+            logger.info(f"\n--- Step {step + 1}/{max_steps} ---")
+
+            if goal_check is not None and await goal_check(self.env):
+                result = self._make_result(success=True, steps=step_results,
+                                           start_time=start_time, url=state.url)
+                result["goal_reached"] = True
+                return result
+
+            # ── CAPTCHA detection ────────────────────────────
+            # Detect Google bot-check / reCAPTCHA pages and pause
+            # so the human can solve manually (requires headless=false).
+            captcha_paused = await self._handle_captcha_if_needed(state)
+            if captcha_paused:
+                # Re-extract state after human solved CAPTCHA
+                state = await self.env.extract_state()
+                logger.info("Resuming after CAPTCHA solved")
+
+            # Check error/done conditions
+            if state.error:
+                logger.warning(f"Error detected: {state.error}")
+                return self._make_result(
+                    success=False,
+                    steps=step_results,
+                    start_time=start_time,
+                    url=state.url,
+                    error=state.error,
+                )
+
+            if state.done:
+                logger.info("Task marked as done by environment")
+                return self._make_result(
+                    success=True,
+                    steps=step_results,
+                    start_time=start_time,
+                    url=state.url,
+                )
+
+            # Build candidate list from current DOM elements
+            candidates = self._build_candidates_from_state(state, task=task)
+            if self.config.checks.enabled and self._failed:
+                # Elements that failed their checks on this page stay out.
+                kept = [dict(c) for c in candidates
+                        if (state.url, str(c.get("text", "")).strip().lower()) not in self._failed]
+                if kept:
+                    for i, c in enumerate(kept):
+                        c["candidate_index"] = i
+                    candidates = kept
+
+            # I5: Get current subgoal context
+            subgoal_context = ""
+            if self._subgoals:
+                from models.task_planner import TaskPlanner
+                planner = TaskPlanner(self.model, self.prompt_builder)
+                subgoal = planner.get_current_subgoal(
+                    self._subgoals, step, max_steps
+                )
+                if subgoal and subgoal != task:
+                    subgoal_context = f"Current subgoal: {subgoal}"
+
+            # Generate action (use raw screenshot — matches training)
+            action_result = await self._generate_action(
+                state, task, candidates,
+                subgoal_context=subgoal_context,
+            )
+            step_results.append(action_result)
+
+            action = action_result.get("action")
+
+            # ── Auto-scroll fallback ─────────────────────────
+            # If model fails to generate valid action, try scrolling
+            # to reveal more elements, then re-prompt
+            if action is None:
+                auto_scrolled = await self._auto_scroll_fallback(state)
+                if auto_scrolled:
                     state = await self.env.extract_state()
-                    logger.info("Resuming after CAPTCHA solved")
+                    logger.info("  Auto-scrolled (invalid action fallback)")
+                else:
+                    logger.warning("Failed to generate valid action")
+                continue
 
-                # Check error/done conditions
-                if state.error:
-                    logger.warning(f"Error detected: {state.error}")
+            # Check STOP/DONE
+            if action.get("action") in ("STOP", "DONE"):
+                logger.info("Model predicted STOP — task complete")
+                return self._make_result(
+                    success=True,
+                    steps=step_results,
+                    start_time=start_time,
+                    url=state.url,
+                )
+
+            # ── Duplicate action detection ───────────────────
+            action_str = json.dumps(action, sort_keys=True)
+            if action_str == previous_action_str:
+                duplicate_count += 1
+                if duplicate_count >= 2:
+                    meaningful = any(
+                        (s.get("action") or {}).get("action")
+                        in ("CLICK", "TYPE", "SELECT")
+                        for s in step_results
+                    )
+                    label = "✅" if meaningful else "⚠️"
+                    logger.info(
+                        f"Same action repeated {duplicate_count+1} times — "
+                        f"auto-completing task (meaningful={meaningful})"
+                    )
+                    print(
+                        f"  {label} Auto-DONE: same action repeated "
+                        f"{duplicate_count+1} times"
+                    )
+                    return self._make_result(
+                        success=meaningful,
+                        steps=step_results,
+                        start_time=start_time,
+                        url=state.url,
+                    )
+            else:
+                duplicate_count = 0
+            previous_action_str = action_str
+
+            # ── Handle SCROLL action ─────────────────────────
+            if action.get("action") == "SCROLL":
+                direction = action.get("direction", "down")
+                amount = int(action.get("amount", 400))
+                scroll_action = WebAction(
+                    action="SCROLL",
+                    direction=direction,
+                    amount=amount,
+                )
+                logger.info(f"Executing: SCROLL {direction} {amount}px")
+                new_state = await self.env.step(scroll_action)
+                state = new_state
+                continue
+
+            # Map candidate index → node_id and execute. With checks on,
+            # the action is checked before and after, and a failed one is
+            # repaired or re-grounded on another element.
+            if self.config.checks.enabled:
+                new_state, check_log, action = await self._execute_checked(
+                    state, task, candidates, action,
+                )
+                action_result["checks"] = check_log
+                action_result["executed"] = action
+            else:
+                web_action = self._candidate_to_web_action(action, candidates)
+                new_state = None
+                if web_action is not None:
+                    logger.info(f"Executing: {web_action.to_history_string()}")
+                    new_state = await self.env.step(web_action)
+            if new_state is None and action_result.get("checks"):
+                # Every element the model was sure of failed its checks. They
+                # stay out of later steps; two blocked steps in a row end the
+                # task with the reason.
+                blocked_in_a_row += 1
+                action_result["blocked"] = self._describe_checks(action_result["checks"])
+                if blocked_in_a_row >= 2:
                     return self._make_result(
                         success=False,
                         steps=step_results,
                         start_time=start_time,
                         url=state.url,
-                        error=state.error,
+                        error="Blocked: " + action_result["blocked"],
                     )
-
-                if state.done:
-                    logger.info("Task marked as done by environment")
-                    return self._make_result(
-                        success=True,
-                        steps=step_results,
-                        start_time=start_time,
-                        url=state.url,
-                    )
-
-                # Build candidate list from current DOM elements
-                candidates = self._build_candidates_from_state(state, task=task)
-
-                # I5: Get current subgoal context
-                subgoal_context = ""
-                if self._subgoals:
-                    from models.task_planner import TaskPlanner
-                    planner = TaskPlanner(self.model, self.prompt_builder)
-                    subgoal = planner.get_current_subgoal(
-                        self._subgoals, step, max_steps
-                    )
-                    if subgoal and subgoal != task:
-                        subgoal_context = f"Current subgoal: {subgoal}"
-
-                # Generate action (use raw screenshot — matches training)
-                action_result = await self._generate_action(
-                    state, task, candidates,
-                    subgoal_context=subgoal_context,
-                )
-                step_results.append(action_result)
-
-                action = action_result.get("action")
-
-                # ── Auto-scroll fallback ─────────────────────────
-                # If model fails to generate valid action, try scrolling
-                # to reveal more elements, then re-prompt
-                if action is None:
-                    auto_scrolled = await self._auto_scroll_fallback(state)
-                    if auto_scrolled:
-                        state = await self.env.extract_state()
-                        logger.info("  Auto-scrolled (invalid action fallback)")
-                    else:
-                        logger.warning("Failed to generate valid action")
-                    continue
-
-                # Check STOP/DONE
-                if action.get("action") in ("STOP", "DONE"):
-                    logger.info("Model predicted STOP — task complete")
-                    return self._make_result(
-                        success=True,
-                        steps=step_results,
-                        start_time=start_time,
-                        url=state.url,
-                    )
-
-                # ── Duplicate action detection ───────────────────
-                action_str = json.dumps(action, sort_keys=True)
-                if action_str == previous_action_str:
-                    duplicate_count += 1
-                    if duplicate_count >= 2:
-                        meaningful = any(
-                            s.get("action", {}).get("action")
-                            in ("CLICK", "TYPE", "SELECT")
-                            for s in step_results
-                        )
-                        label = "✅" if meaningful else "⚠️"
-                        logger.info(
-                            f"Same action repeated {duplicate_count+1} times — "
-                            f"auto-completing task (meaningful={meaningful})"
-                        )
-                        print(
-                            f"  {label} Auto-DONE: same action repeated "
-                            f"{duplicate_count+1} times"
-                        )
-                        return self._make_result(
-                            success=meaningful,
-                            steps=step_results,
-                            start_time=start_time,
-                            url=state.url,
-                        )
+                state = await self.env.extract_state()
+                continue
+            blocked_in_a_row = 0
+            if new_state is None:
+                auto_scrolled = await self._auto_scroll_fallback(state)
+                if auto_scrolled:
+                    state = await self.env.extract_state()
+                    logger.info("  Auto-scrolled (no element could take the action)")
                 else:
-                    duplicate_count = 0
-                previous_action_str = action_str
+                    logger.warning("No candidate element could take the action")
+                continue
 
-                # ── Handle SCROLL action ─────────────────────────
-                if action.get("action") == "SCROLL":
-                    direction = action.get("direction", "down")
-                    amount = int(action.get("amount", 400))
-                    scroll_action = WebAction(
-                        action="SCROLL",
-                        direction=direction,
-                        amount=amount,
-                    )
-                    logger.info(f"Executing: SCROLL {direction} {amount}px")
-                    new_state = await self.env.step(scroll_action)
-                    state = new_state
-                    continue
+            logger.info(
+                f"  → Page: {new_state.page_title} URL: {new_state.url}"
+            )
 
-                # Map candidate index → node_id and execute. With checks on,
-                # the action is checked before and after, and a failed one is
-                # repaired or re-grounded on another element.
-                if self.config.checks.enabled:
-                    new_state, check_log, action = await self._execute_checked(
-                        state, task, candidates, action,
-                    )
-                    action_result["checks"] = check_log
-                    action_result["executed"] = action
-                else:
-                    web_action = self._candidate_to_web_action(action, candidates)
-                    new_state = None
-                    if web_action is not None:
-                        logger.info(f"Executing: {web_action.to_history_string()}")
-                        new_state = await self.env.step(web_action)
-                if new_state is None and action_result.get("checks"):
-                    # Every element the model was sure of failed its checks:
-                    # stop and say why instead of guessing further.
-                    return self._make_result(
-                        success=False,
-                        steps=step_results,
-                        start_time=start_time,
-                        url=state.url,
-                        error="Blocked: " + self._describe_checks(action_result["checks"]),
-                    )
-                if new_state is None:
-                    auto_scrolled = await self._auto_scroll_fallback(state)
-                    if auto_scrolled:
-                        state = await self.env.extract_state()
-                        logger.info("  Auto-scrolled (no element could take the action)")
-                    else:
-                        logger.warning("No candidate element could take the action")
-                    continue
-
-                logger.info(
-                    f"  → Page: {new_state.page_title} URL: {new_state.url}"
-                )
-
-                # The environment refused or failed the action (episode
-                # timeout, max steps, element not found): surface it
-                # instead of carrying on as if the action had happened.
-                if new_state.error:
-                    logger.warning(f"Action not executed: {new_state.error}")
-                    if new_state.done:
-                        return self._make_result(
-                            success=False,
-                            steps=step_results,
-                            start_time=start_time,
-                            url=new_state.url,
-                            error=new_state.error,
-                        )
-
-                # Save step screenshot
-                if new_state.screenshot and self.output_dir:
-                    action_type = action.get('action', 'UNK')
-                    candidate = action.get('candidate', '?')
-                    fname = f"step_{step+1:02d}_{action_type}_c{candidate}.png"
-                    path = self.output_dir / fname
-                    new_state.screenshot.save(str(path))
-                    print(f"  📸 Saved: {path}")
-
-                # Failure detection
-                curr_state_dict = {
-                    "url": new_state.url,
-                    "page_title": new_state.page_title,
-                    "html_snippet": (
-                        new_state.dom_tree[:500] if new_state.dom_tree else ""
-                    ),
-                }
-                failure = self.failure_detector.detect(
-                    prev_state=prev_state_dict,
-                    curr_state=curr_state_dict,
-                    action=action,
-                )
-                if failure != FailureType.NONE:
-                    logger.warning(
-                        f"Failure detected: {failure.value} — stopping"
-                    )
+            # The environment refused or failed the action (episode
+            # timeout, max steps, element not found): surface it
+            # instead of carrying on as if the action had happened.
+            if new_state.error:
+                logger.warning(f"Action not executed: {new_state.error}")
+                if new_state.done:
                     return self._make_result(
                         success=False,
                         steps=step_results,
                         start_time=start_time,
                         url=new_state.url,
-                        error=f"Failure: {failure.value}",
+                        error=new_state.error,
                     )
 
-                prev_state_dict = curr_state_dict
-                state = new_state
+            # Save step screenshot
+            if new_state.screenshot and self.output_dir:
+                action_type = action.get('action', 'UNK')
+                candidate = action.get('candidate', '?')
+                fname = f"step_{step+1:02d}_{action_type}_c{candidate}.png"
+                path = self.output_dir / fname
+                new_state.screenshot.save(str(path))
+                print(f"  📸 Saved: {path}")
 
-            # Max steps reached
-            return self._make_result(
-                success=False,
-                steps=step_results,
-                start_time=start_time,
-                url=state.url,
-                error="Max steps reached",
+            # Failure detection
+            curr_state_dict = {
+                "url": new_state.url,
+                "page_title": new_state.page_title,
+                "html_snippet": (
+                    new_state.dom_tree[:500] if new_state.dom_tree else ""
+                ),
+                "dom_hash": hashlib.md5(
+                    (new_state.dom_tree or "").encode("utf-8", "ignore")
+                ).hexdigest(),
+            }
+            failure = self.failure_detector.detect(
+                prev_state=prev_state_dict,
+                curr_state=curr_state_dict,
+                action=action,
             )
+            if failure != FailureType.NONE:
+                logger.warning(
+                    f"Failure detected: {failure.value} — stopping"
+                )
+                return self._make_result(
+                    success=False,
+                    steps=step_results,
+                    start_time=start_time,
+                    url=new_state.url,
+                    error=f"Failure: {failure.value}",
+                )
 
-        finally:
-            await self.env.close()
+            prev_state_dict = curr_state_dict
+            state = new_state
+
+        # Max steps reached
+        return self._make_result(
+            success=False,
+            steps=step_results,
+            start_time=start_time,
+            url=state.url,
+            error="Max steps reached",
+        )
 
     def _build_candidates_from_state(
         self,
@@ -861,7 +901,7 @@ class VLAAgent:
         confidence = math.exp(result.get("avg_log_prob", 0) or 0)
         revoted = False
         cfg = self.config.checks
-        if (allow_revote and cfg.enabled and is_valid and action is not None
+        if (allow_revote and is_valid and action is not None
                 and confidence < cfg.revote_below and cfg.revote_passes > 0
                 and str(action.get("action", "")).upper() in ("CLICK", "TYPE", "SELECT")
                 and isinstance(action.get("candidate"), int)
@@ -895,12 +935,14 @@ class VLAAgent:
         to take the action (see inference/action_checks.precheck).
         After: the page must respond (postcheck). A click or typing that had no
         effect is redone once with real mouse and keyboard events. A covered
-        element gets one Escape press to close the overlay.
+        element gets one Escape press to close the overlay and is then tried
+        anyway; a disabled one gets one second to become enabled.
 
-        If the element still fails, it is dropped and the model is asked again
-        over the remaining candidates, up to checks.max_retries times, but its
-        new answer is used only if it is confident (checks.reground_min_conf);
-        otherwise the step stops rather than clicking something unrelated.
+        If the element still fails, it is dropped (for the rest of the task, on
+        this page) and the model is asked again over the remaining candidates,
+        up to checks.max_retries times, but its new answer is used only if it
+        is confident (checks.reground_min_conf); otherwise the step stops
+        rather than clicking something unrelated.
         Repeating the last successful action with no effect counts as already
         done, not as a failure.
 
@@ -921,13 +963,21 @@ class VLAAgent:
             }
             info = await self.env.inspect_element(web_action.element_id)
             pre = precheck(action, cand, info)
+            if pre.reason == "disabled":
+                # Pages often enable buttons a moment after loading.
+                await asyncio.sleep(1.0)
+                pre = precheck(action, cand, await self.env.inspect_element(web_action.element_id))
+                entry["waited"] = True
             if pre.reason == "covered":
                 await self.env.dismiss_overlay()
-                info = await self.env.inspect_element(web_action.element_id)
-                retry = precheck(action, cand, info)
+                retry = precheck(action, cand, await self.env.inspect_element(web_action.element_id))
                 entry["escape"] = retry.to_dict()
                 if retry.ok:
                     pre = retry
+                elif retry.reason == "covered":
+                    # The action goes through the DOM, so it can still reach a
+                    # covered element: try it and let the after-check decide.
+                    pre = Check(True, "covered", pre.detail)
             entry["pre"] = pre.to_dict()
             done_key = (web_action.element_id, web_action.action, web_action.value.strip().lower())
             if pre.ok:
@@ -960,6 +1010,8 @@ class VLAAgent:
                 if post.reason == "error-page":
                     await self.env.go_back()
             log.append(entry)
+            if pre.reason not in ("missing", "changed"):
+                self._failed.add((state.url, str(cand.get("text", "")).strip().lower()))
             logger.info(f"  Check failed ({entry.get('post', entry['pre'])['reason']}) on "
                         f"{web_action.action} node {web_action.element_id}")
             if attempt == cfg.max_retries:

@@ -88,9 +88,11 @@ class FailureDetector:
         action_sig = self._action_signature(action)
         self._action_history.append(action_sig)
 
-        # Record state hash
-        state_hash = self._state_hash(curr_state)
-        self._state_hashes.append(state_hash)
+        # Record state hash. Typing and choosing an option change a field's
+        # value, which the page HTML does not show, so they don't count
+        # towards a stale page.
+        if str(action.get("action", "")).upper() not in ("TYPE", "SELECT"):
+            self._state_hashes.append(self._state_hash(curr_state))
 
         # 1. Timeout check
         if self._total_steps >= self.max_steps:
@@ -158,8 +160,11 @@ class FailureDetector:
     @staticmethod
     def _state_hash(state: Dict[str, Any]) -> str:
         """Deterministic hash of state for comparison."""
-        # Use URL + DOM length as a lightweight proxy
-        content = f"{state.get('url', '')}|{len(state.get('html_snippet', ''))}"
+        # URL + a hash of the whole page when given; else URL + snippet length.
+        # (The snippet is cut to 500 characters, so its length alone made any
+        # three steps on one URL look stale.)
+        page = state.get("dom_hash") or len(state.get("html_snippet", ""))
+        content = f"{state.get('url', '')}|{page}"
         return hashlib.md5(content.encode()).hexdigest()
 
     @staticmethod

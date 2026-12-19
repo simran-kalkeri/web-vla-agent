@@ -159,12 +159,14 @@ class FakePage:
     escapable = set()
 
 
-def run_step(page, model, revote_below=0.0):
+def run_step(page, model, revote_below=0.0, agent_out=None):
     cfg = load_config()
     cfg.checks.revote_below = revote_below
     agent = VLAAgent(config=cfg, use_mock=True)
     agent.model, agent.env = model, page
     st = page.state()
+    if agent_out is not None:
+        agent_out.append(agent)
 
     async def go():
         cands = agent._build_candidates_from_state(st, task="check out", verbose=False)
@@ -177,11 +179,19 @@ def run_step(page, model, revote_below=0.0):
 ELEMENTS = {1: "Checkout", 2: "Close banner", 3: "Proceed to payment"}
 
 
-def test_covered_element_is_skipped_for_the_next_choice():
+def test_covered_element_is_tried_then_the_next_choice():
     page = FakePage(ELEMENTS, effect={2}, covered={1})
     _, new_state, log = run_step(page, FakeModel(["Checkout", "Close banner"]))
-    assert page.clicked == [2] and new_state is not None
-    assert log[0]["pre"]["reason"] == "covered" and log[1]["post"]["ok"]
+    # still covered after Escape: tried anyway, had no effect, so re-grounded
+    assert page.clicked == [1, 2] and new_state is not None
+    assert log[0]["pre"]["reason"] == "covered" and log[0]["repair"]["reason"] == "no-effect"
+    assert log[1]["post"]["ok"]
+
+
+def test_covered_element_that_still_works_is_used():
+    page = FakePage(ELEMENTS, effect={1}, covered={1})
+    _, new_state, log = run_step(page, FakeModel(["Checkout"]))
+    assert page.clicked == [1] and log[0]["post"]["ok"] and len(log) == 1
 
 
 def test_dead_button_is_retried_with_a_real_click_then_dropped():
@@ -218,11 +228,11 @@ def test_confident_answer_is_not_re_voted():
 
 
 def test_unsure_re_ground_stops_instead_of_clicking_something_else():
-    page = FakePage(ELEMENTS, effect={2, 3}, covered={1})
+    page = FakePage(ELEMENTS, effect={2, 3})
     _, new_state, log = run_step(page, FakeModel(["Checkout", "Proceed to payment"], later_conf=0.6))
-    assert new_state is None and page.clicked == []
-    assert log[0]["pre"]["reason"] == "covered" and "unsure" in log[-1]["stop"]
-    assert "covered" in VLAAgent._describe_checks(log)
+    assert new_state is None and page.clicked == [1]
+    assert log[0]["repair"]["reason"] == "no-effect" and "unsure" in log[-1]["stop"]
+    assert "no-effect" in VLAAgent._describe_checks(log)
 
 
 def test_escape_clears_an_overlay_before_giving_up_on_the_element():
@@ -248,3 +258,32 @@ def test_repeating_a_finished_click_is_not_a_failure():
     new_state, log, _ = asyncio.run(go())
     assert new_state is not None and log[0].get("repeat") and page.clicked == [1]
 
+
+def test_failed_elements_are_remembered_for_the_task():
+    page = FakePage(ELEMENTS, effect={2})
+    agents = []
+    run_step(page, FakeModel(["Checkout", "Close banner"]), agent_out=agents)
+    assert agents[0]._failed == {("http://shop.test", "checkout")}
+
+
+def test_unreadable_answer_before_a_repeated_action_does_not_crash():
+    page = FakePage(ELEMENTS, effect={1})
+    cfg = load_config()
+    cfg.checks.enabled = False
+    agent = VLAAgent(config=cfg, use_mock=True)
+    agent.env, agent.output_dir = page, None
+    click = {"action": "CLICK", "candidate": 0}
+    answers = iter([None, click, click, click])     # None = the model's text was not valid JSON
+
+    async def answer(*a, **k):
+        return {"action": next(answers), "confidence": 0.9}
+
+    async def reset(url):
+        return page.state()
+
+    async def no(*a):
+        return False
+    page.reset, agent._generate_action = reset, answer
+    agent._auto_scroll_fallback = agent._handle_captcha_if_needed = no
+    result = asyncio.run(agent._run_loop("http://shop.test", "check out", 6, 0.0, [], None))
+    assert result["success"] and len(result["steps"]) == 4
